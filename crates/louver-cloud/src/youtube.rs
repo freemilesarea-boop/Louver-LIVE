@@ -564,6 +564,95 @@ impl Youtube {
         Ok(tokens.access_token)
     }
 
+    /// The daily pass over every connected channel. III.E.4.
+    ///
+    /// For each account: refresh the token with Google. If Google says the
+    /// grant is gone, delete everything held for it. Otherwise fetch the
+    /// channel's title and picture again, so nothing we show is older than a
+    /// day. An account that cannot be checked is left alone and tried again —
+    /// unless it has gone [`REFRESH_DAYS`] without a successful check, at which
+    /// point its data is too old to keep and is deleted as well.
+    ///
+    /// Then clear YouTube's status and error text from broadcasts that are not
+    /// running and have not heard from YouTube in [`REFRESH_DAYS`].
+    ///
+    /// Costs one `channels.list` (1 unit) per account, plus the picture.
+    pub fn maintain(&self) -> Maintenance {
+        let mut done = Maintenance::default();
+        if self.read_only {
+            return done;
+        }
+        let accounts = match self.db.all_youtube_accounts() {
+            Ok(a) => a,
+            Err(e) => {
+                crate::manager::say("-", "youtube", &format!("일일 점검: 계정 목록을 읽지 못했습니다: {e}"));
+                return done;
+            }
+        };
+        for account in accounts {
+            match self.verify(&account) {
+                Verdict::Refreshed => done.refreshed += 1,
+                Verdict::Revoked(why) => match purge_account(&self.db, &self.keys, &account.id) {
+                    Ok(()) => {
+                        done.removed += 1;
+                        crate::manager::say(
+                            "-",
+                            "youtube",
+                            &format!(
+                                "일일 점검: 채널 {} 의 데이터를 삭제했습니다 ({why})",
+                                account.channel_id
+                            ),
+                        );
+                    }
+                    Err(e) => {
+                        done.deferred += 1;
+                        crate::manager::say(
+                            "-",
+                            "youtube",
+                            &format!("일일 점검: 삭제 실패, 내일 다시 시도합니다: {e}"),
+                        );
+                    }
+                },
+                Verdict::Deferred(e) => {
+                    done.deferred += 1;
+                    crate::manager::say(
+                        "-",
+                        "youtube",
+                        &format!(
+                            "일일 점검: 채널 {} 을 확인하지 못했습니다, 내일 다시 시도합니다: {e}",
+                            account.channel_id
+                        ),
+                    );
+                }
+            }
+        }
+        done.cleared_statuses = self.db.clear_stale_youtube_status(REFRESH_DAYS).unwrap_or(0);
+        done
+    }
+
+    fn verify(&self, account: &YoutubeAccount) -> Verdict {
+        let has_refresh = matches!(
+            self.keys.get(&refresh_account(&account.id)),
+            Ok(Some(t)) if !t.trim().is_empty()
+        );
+        if !has_refresh {
+            return Verdict::Revoked("저장된 토큰 없음".into());
+        }
+        let checked = self.refresh_access_token(&account.id).and_then(|token| {
+            let channel = self.channel_for(&token)?;
+            let thumb = self.channel_thumbnail(&token);
+            self.db.refresh_youtube_channel(&account.id, &channel.title, thumb.as_deref())
+        });
+        match checked {
+            Ok(()) => Verdict::Refreshed,
+            Err(e) if is_revoked(&e) => Verdict::Revoked("Google 에서 권한이 철회됨".into()),
+            Err(e) if unverified_too_long(account) => {
+                Verdict::Revoked(format!("{REFRESH_DAYS}일 동안 확인하지 못함: {e}"))
+            }
+            Err(e) => Verdict::Deferred(e.to_string()),
+        }
+    }
+
     fn channel_for(&self, token: &str) -> Result<ChannelInfo> {
         self.api().my_channel(token).map_err(|e| CloudError::Engine(e.message))
     }
@@ -979,9 +1068,67 @@ pub fn forget_account(
     // The owner check first, so an id belonging to someone else is simply not
     // found rather than having its tokens deleted.
     db.youtube_account_owned(user_id, account_id)?;
+    purge_account(db, keys, account_id)
+}
+
+/// Delete every piece of YouTube data held for one account: its tokens, the
+/// channel row, YouTube's ids, status and error text on the broadcasts that
+/// used it, and the ingestion addresses and stream keys YouTube issued.
+///
+/// No owner check — callers establish who is asking. Tokens first: if the
+/// database step then fails, nothing usable is left behind, and the next daily
+/// pass finds the row without a refresh token and finishes the job.
+pub fn purge_account(db: &CloudDb, keys: &Arc<dyn SecretStore>, account_id: &str) -> Result<()> {
     let _ = keys.delete(&refresh_account(account_id));
     let _ = keys.delete(&access_account(account_id));
-    db.delete_youtube_account(user_id, account_id)
+    for destination in db.purge_youtube_account(account_id)? {
+        let _ = keys.delete(&crate::credentials::destination_account(&destination));
+    }
+    Ok(())
+}
+
+/// How many days YouTube data may sit unrefreshed. YouTube API Services
+/// Developer Policies III.E.4.
+pub const REFRESH_DAYS: i64 = 30;
+
+/// What one daily pass did. Counted so the log line says it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Maintenance {
+    /// Channels whose title and picture were fetched again.
+    pub refreshed: usize,
+    /// Accounts deleted because Google no longer accepts the grant, or
+    /// because they could not be verified for [`REFRESH_DAYS`].
+    pub removed: usize,
+    /// Accounts that could not be checked this time and will be tried again.
+    pub deferred: usize,
+    /// Broadcasts whose stale YouTube status and error text were cleared.
+    pub cleared_statuses: usize,
+}
+
+enum Verdict {
+    Refreshed,
+    Revoked(String),
+    Deferred(String),
+}
+
+/// Has this account gone [`REFRESH_DAYS`] without one successful check?
+/// Measured from the last check, or from the connection if there never was one.
+fn unverified_too_long(account: &YoutubeAccount) -> bool {
+    let since = account.last_verified_at.as_deref().unwrap_or(&account.created_at);
+    let Ok(t) = chrono::NaiveDateTime::parse_from_str(since, "%Y-%m-%d %H:%M:%S") else {
+        return false;
+    };
+    chrono::Utc::now().naive_utc() - t > chrono::Duration::days(REFRESH_DAYS)
+}
+
+/// Did Google refuse the refresh token itself, as opposed to failing to answer?
+///
+/// `invalid_grant` is the token endpoint's answer for a grant that was revoked
+/// at myaccount.google.com/permissions, expired, or belongs to a deleted
+/// account. Anything else — a timeout, a 5xx, a misconfigured client — is not
+/// evidence that the user withdrew consent, and is retried tomorrow.
+fn is_revoked(e: &CloudError) -> bool {
+    e.to_string().contains("invalid_grant")
 }
 
 /// 247streams' own broadcast information, in the shape the API client wants.

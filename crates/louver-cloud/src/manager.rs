@@ -263,6 +263,9 @@ pub struct BroadcastManager {
     /// That is deliberate, because it is what keeps a refused start a sentence
     /// in front of the user rather than an event they have to go looking for.
     remote: Option<crate::runner::Client>,
+    /// When the daily YouTube data check last ran. In memory: a restart simply
+    /// runs it again, which costs one `channels.list` per account.
+    youtube_maintained: Arc<Mutex<Option<std::time::Instant>>>,
 }
 
 impl std::fmt::Debug for BroadcastManager {
@@ -292,6 +295,7 @@ impl BroadcastManager {
             workers: Arc::new(Mutex::new(HashMap::new())),
             resume_tried: Arc::new(Mutex::new(HashMap::new())),
             youtube: None,
+            youtube_maintained: Arc::new(Mutex::new(None)),
             remote: None,
             encode_budget: crate::entitlement::encoding_budget(),
         }
@@ -914,6 +918,30 @@ impl BroadcastManager {
         moved
     }
 
+    /// Run [`crate::youtube::Youtube::maintain`] if it has not run in the last
+    /// day. Called from the scheduler tick, so at most once a day per process.
+    pub fn maintain_youtube_daily(&self) -> Option<crate::youtube::Maintenance> {
+        const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+        let yt = self.youtube.as_ref()?;
+        {
+            let mut last = self.youtube_maintained.lock().unwrap();
+            if last.is_some_and(|t| t.elapsed() < DAY) {
+                return None;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        let done = yt.maintain();
+        say(
+            "-",
+            "youtube",
+            &format!(
+                "일일 점검: 채널 갱신 {} · 삭제 {} · 보류 {} · 오래된 방송 상태 정리 {}",
+                done.refreshed, done.removed, done.deferred, done.cleared_statuses
+            ),
+        );
+        Some(done)
+    }
+
     pub fn spawn_scheduler(&self) -> std::thread::JoinHandle<()> {
         let mgr = self.clone();
         std::thread::spawn(move || {
@@ -952,6 +980,10 @@ impl BroadcastManager {
                 // until something restarts the broadcast — and on a 24/7 stream
                 // nothing ever does.
                 mgr.restart_for_new_files();
+                // YouTube data does not age out by itself either. Once a day:
+                // refresh every connected channel, delete what Google says was
+                // revoked, clear stale broadcast status. Policy III.E.4.
+                mgr.maintain_youtube_daily();
                 std::thread::sleep(SCHEDULE_TICK);
             }
         })

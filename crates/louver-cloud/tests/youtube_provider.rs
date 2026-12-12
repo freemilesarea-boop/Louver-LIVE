@@ -51,6 +51,8 @@ struct Google {
     stale: Mutex<Vec<String>>,
     /// A canned failure for the next matching request: (url fragment, status, body).
     fail: Mutex<Option<(String, u16, String)>>,
+    /// The channel title `/channels` reports, when a test renames the channel.
+    channel_title: Mutex<Option<String>>,
 }
 
 const STREAM_NAME: &str = "abcd-1234-efgh-5678-ijkl";
@@ -140,7 +142,7 @@ impl HttpClient for Google {
                 "items": [{
                     "id": "UC-channel-1",
                     "snippet": {
-                        "title": "COLORISTE",
+                        "title": self.channel_title.lock().unwrap().clone().unwrap_or_else(|| "COLORISTE".into()),
                         "thumbnails": { "default": { "url": "https://yt/thumb.jpg" } },
                     },
                 }]
@@ -204,6 +206,8 @@ struct Tokens {
     refreshes: Mutex<Vec<String>>,
     /// The client secret each call was given, so a test can prove it travelled.
     secrets: Mutex<Vec<String>>,
+    /// When set, every `refresh` fails with this as Google's detail.
+    refresh_fails: Mutex<Option<String>>,
 }
 
 fn token_json(access: &str, refresh: Option<&str>, expires_in: u64) -> serde_json::Value {
@@ -238,6 +242,9 @@ impl TokenEndpoint for Tokens {
     fn refresh(&self, creds: &ClientCredentials, refresh_token: &str) -> CoreResult<TokenResponse> {
         self.refreshes.lock().unwrap().push(refresh_token.into());
         self.secrets.lock().unwrap().push(creds.client_secret.clone());
+        if let Some(detail) = self.refresh_fails.lock().unwrap().clone() {
+            return Err(LouverError::with_detail(ErrorCode::YoutubeAuthRefreshFailed, detail));
+        }
         let next = {
             let mut list = self.on_refresh.lock().unwrap();
             if list.is_empty() {
@@ -1815,4 +1822,154 @@ fn x4_renewing_a_repeat_carries_the_window_too() {
     let body = e.last_insert();
     assert_eq!(window_of(&body), chrono::Duration::hours(4));
     assert!(window_of(&body) > chrono::Duration::zero());
+}
+
+// --- V: YouTube API data is refreshed, and deleted when consent goes (III.E.4)
+
+/// Everything that came from YouTube for this broadcast and its destination.
+fn youtube_traces(
+    e: &Env,
+    broadcast: &str,
+) -> (louver_cloud::models::Broadcast, louver_cloud::StreamDestination) {
+    let b = e.db.broadcast_owned(&e.user, broadcast).unwrap();
+    let d = e.db.destination_owned(&e.user, &b.destination_id).unwrap();
+    (b, d)
+}
+
+#[test]
+fn v1_disconnecting_deletes_every_trace_of_the_channel_not_only_the_tokens() {
+    let e = env();
+    let account = e.connect();
+    let id = e.broadcast(&account, "밤의 플레이리스트");
+    e.yt.provision(&e.user, &id, &account).unwrap();
+    e.db.set_youtube_error(&id, "YouTube said something").unwrap();
+    let (manual, manual_dest) = e.manual_broadcast("손으로");
+
+    let (_, d) = youtube_traces(&e, &id);
+    let key = louver_cloud::credentials::destination_account(&d.id);
+    assert_eq!(e.keys.get(&key).unwrap().as_deref(), Some(STREAM_NAME));
+
+    e.yt.disconnect(&e.user, &account).unwrap();
+
+    let (b, d) = youtube_traces(&e, &id);
+    assert_eq!(b.youtube.account_id, None);
+    assert_eq!(b.youtube.broadcast_id, None);
+    assert_eq!(b.youtube.stream_id, None);
+    assert_eq!(b.youtube.status, None);
+    assert_eq!(b.youtube.last_error, None);
+    assert_eq!(d.rtmps_url, "", "the ingestion address YouTube issued is gone");
+    assert_eq!(d.label, "YouTube", "the channel title copied into the label is gone");
+    assert_eq!(e.keys.get(&key).unwrap(), None, "the stream key YouTube issued is gone");
+    assert!(e.db.youtube_accounts_for(&e.user).unwrap().is_empty());
+
+    // A pasted key is the user's, not YouTube's, and is untouched.
+    assert_eq!(
+        e.keys.get(&louver_cloud::credentials::destination_account(&manual_dest)).unwrap().as_deref(),
+        Some("manual-key-9999")
+    );
+    assert!(e.db.broadcast_owned(&e.user, &manual).is_ok());
+}
+
+#[test]
+fn v2_the_daily_pass_fetches_the_channel_again_so_nothing_shown_is_stale() {
+    let e = env();
+    let account = e.connect();
+    let id = e.broadcast(&account, "방송");
+    e.yt.provision(&e.user, &id, &account).unwrap();
+    *e.api.channel_title.lock().unwrap() = Some("COLORISTE 2".into());
+
+    let done = e.yt.maintain();
+
+    assert_eq!(done.refreshed, 1);
+    assert_eq!(done.removed, 0);
+    let a = e.db.youtube_account_owned(&e.user, &account).unwrap();
+    assert_eq!(a.channel_title, "COLORISTE 2");
+    assert!(a.last_verified_at.is_some());
+    let (_, d) = youtube_traces(&e, &id);
+    assert_eq!(d.label, "COLORISTE 2", "the copy in the label is refreshed with it");
+    assert!(!e.tokens.refreshes.lock().unwrap().is_empty(), "the grant itself was checked with Google");
+}
+
+#[test]
+fn v3_a_grant_revoked_at_google_is_found_and_everything_is_deleted() {
+    let e = env();
+    let account = e.connect();
+    let id = e.broadcast(&account, "방송");
+    e.yt.provision(&e.user, &id, &account).unwrap();
+    *e.tokens.refresh_fails.lock().unwrap() =
+        Some("HTTP 400 invalid_grant: Token has been expired or revoked.".into());
+
+    let done = e.yt.maintain();
+
+    assert_eq!(done.removed, 1);
+    assert!(e.db.youtube_accounts_for(&e.user).unwrap().is_empty());
+    assert_eq!(e.keys.get(&louver_cloud::youtube::refresh_account(&account)).unwrap(), None);
+    assert_eq!(e.keys.get(&louver_cloud::youtube::access_account(&account)).unwrap(), None);
+    let (b, d) = youtube_traces(&e, &id);
+    assert_eq!(b.youtube.broadcast_id, None);
+    assert_eq!(d.rtmps_url, "");
+    assert_eq!(e.keys.get(&louver_cloud::credentials::destination_account(&d.id)).unwrap(), None);
+}
+
+#[test]
+fn v4_a_google_outage_is_not_mistaken_for_a_revocation() {
+    let e = env();
+    let account = e.connect();
+    *e.tokens.refresh_fails.lock().unwrap() = Some("HTTP 503 backendError".into());
+
+    let done = e.yt.maintain();
+
+    assert_eq!(done.removed, 0);
+    assert_eq!(done.deferred, 1);
+    assert!(e.db.youtube_account_owned(&e.user, &account).is_ok());
+    assert!(e.keys.get(&louver_cloud::youtube::refresh_account(&account)).unwrap().is_some());
+}
+
+#[test]
+fn v5_an_account_that_cannot_be_verified_for_thirty_days_is_deleted() {
+    let e = env();
+    let account = e.connect();
+    e.db.raw()
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE youtube_accounts SET last_verified_at = datetime('now', '-31 days') WHERE id = ?1",
+            [&account],
+        )
+        .unwrap();
+    *e.tokens.refresh_fails.lock().unwrap() = Some("HTTP 503 backendError".into());
+
+    let done = e.yt.maintain();
+
+    assert_eq!(done.removed, 1);
+    assert!(e.db.youtube_accounts_for(&e.user).unwrap().is_empty());
+}
+
+#[test]
+fn v6_stale_youtube_status_on_a_stopped_broadcast_is_cleared_after_thirty_days() {
+    let e = env();
+    let account = e.connect();
+    let old = e.broadcast(&account, "오래된");
+    let recent = e.broadcast(&account, "최근");
+    e.yt.provision(&e.user, &old, &account).unwrap();
+    e.yt.provision(&e.user, &recent, &account).unwrap();
+    e.db.set_youtube_status(&old, "complete").unwrap();
+    e.db.set_youtube_status(&recent, "complete").unwrap();
+    e.db.raw()
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE broadcasts SET youtube_status_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-31 days')
+             WHERE id = ?1",
+            [&old],
+        )
+        .unwrap();
+
+    assert_eq!(e.db.clear_stale_youtube_status(30).unwrap(), 1);
+
+    let (b, _) = youtube_traces(&e, &old);
+    assert_eq!(b.youtube.status, None);
+    assert!(b.youtube.broadcast_id.is_some(), "the id stays, so the next start asks YouTube again");
+    let (b, _) = youtube_traces(&e, &recent);
+    assert_eq!(b.youtube.status.as_deref(), Some("complete"));
 }

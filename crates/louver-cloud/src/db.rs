@@ -2737,12 +2737,95 @@ impl CloudDb {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    pub fn delete_youtube_account(&self, user_id: &str, id: &str) -> Result<()> {
-        self.raw()
-            .lock()
-            .unwrap()
-            .execute("DELETE FROM youtube_accounts WHERE id = ?1 AND user_id = ?2", params![id, user_id])?;
+    /// Everything 247streams holds that came from one YouTube account, gone in
+    /// one transaction. YouTube API Services policy III.E.4: what we were given
+    /// for this channel is deleted when the user disconnects it, or when Google
+    /// tells us the grant was revoked.
+    ///
+    /// That is more than the `youtube_accounts` row. The channel title was
+    /// copied into each destination's label, the ingestion address YouTube
+    /// issued is on the destination, and every broadcast that was provisioned
+    /// on the channel carries YouTube's ids, its last status and its last error
+    /// message. All of it goes. The destination rows themselves stay — a
+    /// broadcast's `destination_id` is NOT NULL — but empty, which is the same
+    /// state `reserve_youtube_destination` makes: a broadcast pointed at one
+    /// refuses to start rather than sending somewhere wrong.
+    ///
+    /// Returns the destinations whose sealed stream keys the caller must delete
+    /// from the secret store, which this database cannot reach.
+    pub fn purge_youtube_account(&self, account_id: &str) -> Result<Vec<String>> {
+        let conn = self.raw();
+        let mut guard = conn.lock().unwrap();
+        let tx = guard.transaction()?;
+        let destinations: Vec<String> = {
+            let mut st = tx.prepare("SELECT id FROM stream_destinations WHERE youtube_account_id = ?1")?;
+            let rows = st.query_map([account_id], |r| r.get(0))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        tx.execute(
+            "UPDATE stream_destinations
+                SET label = 'YouTube', rtmps_url = '', youtube_account_id = NULL, youtube_stream_id = NULL
+              WHERE youtube_account_id = ?1",
+            [account_id],
+        )?;
+        tx.execute(
+            "UPDATE broadcasts
+                SET youtube_account_id = NULL, youtube_broadcast_id = NULL, youtube_stream_id = NULL,
+                    youtube_status = NULL, youtube_status_at = NULL, youtube_error = NULL
+              WHERE youtube_account_id = ?1",
+            [account_id],
+        )?;
+        tx.execute("DELETE FROM youtube_accounts WHERE id = ?1", [account_id])?;
+        tx.commit()?;
+        Ok(destinations)
+    }
+
+    /// Every connected YouTube account, for the daily check. Owner included,
+    /// because the check acts on behalf of no request.
+    pub fn all_youtube_accounts(&self) -> Result<Vec<crate::youtube::YoutubeAccount>> {
+        let conn = self.raw();
+        let guard = conn.lock().unwrap();
+        let mut st = guard.prepare(&format!("{YOUTUBE_ACCOUNT_COLUMNS} ORDER BY created_at"))?;
+        let rows = st.query_map([], row_to_youtube_account)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Refresh what a channel looks like, from an answer YouTube just gave.
+    pub fn refresh_youtube_channel(&self, id: &str, title: &str, thumbnail_url: Option<&str>) -> Result<()> {
+        self.raw().lock().unwrap().execute(
+            "UPDATE youtube_accounts
+                SET channel_title = ?2, thumbnail_url = ?3,
+                    last_verified_at = datetime('now'), updated_at = datetime('now')
+              WHERE id = ?1",
+            params![id, title, thumbnail_url],
+        )?;
+        // The label is a copy of the title, so it is refreshed with it.
+        self.raw().lock().unwrap().execute(
+            "UPDATE stream_destinations SET label = ?2 WHERE youtube_account_id = ?1",
+            params![id, title],
+        )?;
         Ok(())
+    }
+
+    /// Forget YouTube's last word on broadcasts that are not running and have
+    /// not heard from YouTube for `days` days.
+    ///
+    /// The status and error text are YouTube API data; on a broadcast that is
+    /// on air they are refreshed by polling, and on one that is not they would
+    /// otherwise sit there for ever. The ids stay: they are what lets the next
+    /// START ask YouTube again (and `before_start` does, every time).
+    pub fn clear_stale_youtube_status(&self, days: i64) -> Result<usize> {
+        let cutoff = format!("-{days} days");
+        let n = self.raw().lock().unwrap().execute(
+            "UPDATE broadcasts
+                SET youtube_status = NULL, youtube_status_at = NULL, youtube_error = NULL
+              WHERE (youtube_status IS NOT NULL OR youtube_error IS NOT NULL)
+                AND desired_state <> 'running'
+                AND (youtube_status_at IS NULL
+                     OR youtube_status_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?1))",
+            [cutoff],
+        )?;
+        Ok(n)
     }
 
     pub fn touch_youtube_account(&self, id: &str) -> Result<()> {
@@ -2909,7 +2992,9 @@ impl CloudDb {
 
     pub fn set_youtube_error(&self, broadcast_id: &str, message: &str) -> Result<()> {
         self.raw().lock().unwrap().execute(
-            "UPDATE broadcasts SET youtube_status = 'error', youtube_error = ?2 WHERE id = ?1",
+            "UPDATE broadcasts SET youtube_status = 'error', youtube_error = ?2,
+                    youtube_status_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1",
             params![broadcast_id, message],
         )?;
         Ok(())

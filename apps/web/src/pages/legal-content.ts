@@ -28,12 +28,12 @@ export const OPERATOR = {
   representative: null as string | null,
   registrationNumber: null as string | null,
   address: null as string | null,
-  email: null as string | null,
+  email: "louverabe@gmail.com" as string | null,
   /** Where the servers and the database physically are, e.g. "독일". */
   hostingCountry: null as string | null,
 };
 
-export const EFFECTIVE_DATE = "2026년 11월 27일";
+export const EFFECTIVE_DATE = "2026년 12월 12일";
 
 export interface LegalSection {
   heading: string;
@@ -85,7 +85,7 @@ const terms: LegalDoc = {
         "영상 파일 업로드와 보관",
         "플레이리스트 구성과 24시간 반복 송출",
         "송출 예약",
-        "YouTube 계정 연동을 통한 방송 생성, 제목·설명 변경, 채팅 메시지 자동 게시",
+        "YouTube 계정 연동을 통한 방송 생성, 제목·설명 변경, 방송 상태 확인",
         "그 밖에 회사가 정하여 안내하는 기능",
       ],
       paragraphs: [
@@ -177,7 +177,7 @@ const privacy: LegalDoc = {
         "로그인 유지: 로그인 세션 정보(세션 토큰의 해시 값, 만료 시각)",
         "서비스 이용: 업로드한 영상 파일과 파일 정보, 플레이리스트·예약·방송 설정, 송출 기록(시작·종료 시각, 전송량, 오류 내용)",
         "송출 대상: 이용자가 입력한 스트림 주소와 스트림 키(암호화하여 저장)",
-        "YouTube 계정 연동 시: 채널 ID, 채널 이름, 채널 썸네일 주소, Google OAuth 액세스·갱신 토큰(암호화하여 저장)",
+        "YouTube 계정 연동 시: 채널 ID, 채널 이름, 채널 썸네일 주소, Google OAuth 액세스·갱신 토큰(암호화하여 저장), YouTube가 발급한 방송 ID·스트림 ID·송출 주소·스트림 키(스트림 키는 암호화하여 저장), YouTube가 알려 준 방송 상태와 오류 메시지",
         "유료 결제 시: 요금제, 결제 금액, 결제 상태와 결제대행사가 발급한 거래 식별 정보. 카드번호 등 결제수단 정보는 회사가 저장하지 않으며 결제대행사가 처리합니다.",
       ],
     },
@@ -186,7 +186,7 @@ const privacy: LegalDoc = {
       items: [
         "회원 식별, 로그인, 계정 관리",
         "영상 보관과 YouTube 등 이용자가 지정한 대상으로의 송출",
-        "이용자가 요청한 YouTube 방송 생성, 제목·설명 변경, 채팅 메시지 게시",
+        "이용자가 요청한 YouTube 방송 생성, 제목·설명 변경, 방송 상태 확인",
         "요금 결제와 정산, 환불 처리",
         "장애 대응, 부정 이용 방지, 문의 응대",
       ],
@@ -199,7 +199,10 @@ const privacy: LegalDoc = {
       items: [
         "계정 정보와 업로드한 콘텐츠: 회원 탈퇴 시까지. 탈퇴 요청 후 지체 없이 삭제합니다.",
         "로그인 세션: 발급 후 30일 또는 로그아웃 시까지",
-        "YouTube 연동 정보와 토큰: 연동 해제 또는 회원 탈퇴 시 즉시 삭제",
+        "YouTube 연동 정보와 토큰, YouTube가 발급한 방송·스트림 정보: 연동 해제 또는 회원 탈퇴 시 즉시 삭제",
+        "Google 계정 설정에서 권한을 철회한 경우: 매일 1회 점검에서 철회를 확인하는 즉시 위 정보를 모두 삭제 (철회 후 최대 1일)",
+        "채널 이름·썸네일: 매일 1회 YouTube에서 다시 받아 갱신. 30일 동안 갱신하지 못한 계정의 정보는 삭제",
+        "방송 상태와 오류 메시지: 송출 중에는 수시로 갱신하고, 송출이 끝난 방송은 마지막 확인 후 30일이 지나면 삭제",
         "계약·청약철회, 대금 결제 기록: 5년 (「전자상거래 등에서의 소비자보호에 관한 법률」)",
         "소비자 불만 또는 분쟁 처리 기록: 3년 (같은 법률)",
       ],
@@ -207,7 +210,7 @@ const privacy: LegalDoc = {
     {
       heading: "4. 개인정보의 제3자 제공",
       paragraphs: [
-        "회사는 이용자의 개인정보를 제3자에게 제공하지 않습니다. 다만 이용자가 직접 YouTube 연동과 송출을 요청한 경우, 그 기능을 수행하기 위해 방송 제목·설명, 영상 신호, 채팅 메시지 등 이용자가 지정한 내용이 YouTube(Google LLC)로 전송됩니다. 법령에 특별한 규정이 있는 경우는 예외로 합니다.",
+        "회사는 이용자의 개인정보를 제3자에게 제공하지 않습니다. 다만 이용자가 직접 YouTube 연동과 송출을 요청한 경우, 그 기능을 수행하기 위해 방송 제목·설명, 영상 신호 등 이용자가 지정한 내용이 YouTube(Google LLC)로 전송됩니다. 법령에 특별한 규정이 있는 경우는 예외로 합니다.",
       ],
     },
     {
@@ -233,7 +236,7 @@ const privacy: LegalDoc = {
       heading: "8. 이용자의 권리와 행사 방법",
       items: [
         "이용자는 언제든지 자신의 개인정보 열람, 정정, 삭제, 처리 정지를 요청할 수 있습니다.",
-        "YouTube 연동은 서비스의 YouTube 계정 화면에서 바로 해제할 수 있으며, 해제하면 저장된 토큰과 채널 정보가 삭제됩니다.",
+        "YouTube 연동은 서비스의 YouTube 계정 화면에서 바로 해제할 수 있으며, 해제하면 저장된 토큰, 채널 정보, YouTube가 발급한 방송·스트림 정보가 즉시 삭제됩니다.",
         "Google 계정 보안 설정(서드 파티 액세스)에서 247streams의 접근 권한을 직접 철회할 수도 있습니다.",
         "요청은 아래 문의처로 할 수 있으며, 회사는 지체 없이 조치합니다.",
       ],
@@ -258,8 +261,8 @@ const privacy: LegalDoc = {
       heading: "11. YouTube API 서비스 이용",
       paragraphs: [
         "247streams는 YouTube API 서비스를 사용합니다. 서비스를 이용하는 것은 YouTube 서비스 약관에 동의하는 것을 의미하며, YouTube 연동과 관련된 정보는 Google 개인정보처리방침에 따라서도 처리됩니다.",
-        "회사는 Google OAuth를 통해 youtube.force-ssl 권한 하나만 요청하며, 이 권한은 이용자가 직접 실행한 기능(방송 생성과 송출 연결, 방송 제목·설명 변경, 채팅 메시지 게시, 방송 상태 확인)에만 사용합니다. YouTube API로 받은 정보를 광고에 쓰거나 다른 사람에게 판매·제공하지 않으며, Google API 서비스 사용자 데이터 정책(제한적 사용 요건 포함)을 지킵니다.",
-        "YouTube에서 받아 저장한 채널 정보는 이용 중 갱신되며, 연동 해제나 권한 철회 시 삭제됩니다.",
+        "회사는 Google OAuth를 통해 youtube.force-ssl 권한 하나만 요청하며, 이 권한은 이용자가 직접 실행한 기능(방송 생성과 송출 연결, 방송 제목·설명 변경, 방송 상태 확인)과 매일 1회 채널 정보 갱신에만 사용합니다. YouTube API로 받은 정보를 광고에 쓰거나 다른 사람에게 판매·제공하지 않으며, Google API 서비스 사용자 데이터 정책(제한적 사용 요건 포함)을 지킵니다.",
+        "YouTube에서 받아 저장한 정보는 위 3항의 주기로 갱신하거나 삭제합니다. 채널 정보는 매일 다시 받아 갱신하고, 송출이 끝난 방송의 상태 정보는 30일이 지나면 삭제하며, 연동 해제 시 즉시, Google에서 권한을 철회한 경우 최대 1일 안에 모두 삭제합니다.",
       ],
       links: [
         { label: "YouTube 서비스 약관", href: YT_TOS },
@@ -275,8 +278,9 @@ const privacy: LegalDoc = {
       heading: "YouTube API Services (English summary)",
       paragraphs: [
         "247streams uses YouTube API Services. By using 247streams you agree to be bound by the YouTube Terms of Service. Data related to YouTube is also handled under the Google Privacy Policy.",
-        "We request a single OAuth scope, youtube.force-ssl, and use it only for actions the user starts: creating a live broadcast and binding its stream, updating the broadcast title and description, posting chat messages the user wrote, and checking broadcast status. We store the channel ID, channel name, channel thumbnail URL and the OAuth tokens (encrypted). We do not sell this data, use it for advertising, or share it with third parties, and we comply with the Google API Services User Data Policy, including the Limited Use requirements.",
-        "Users can disconnect their YouTube account inside 247streams at any time, which deletes the stored tokens and channel data immediately, or revoke access via the Google security settings page. Only a session cookie is used to keep users signed in; no advertising or analytics cookies are used.",
+        "We request a single OAuth scope, youtube.force-ssl, and use it only for actions the user starts (creating a live broadcast and binding its stream, updating the broadcast title and description, checking broadcast status) and for a once-a-day refresh of the connected channel's details. We store the channel ID, channel name and channel thumbnail URL; the OAuth tokens (encrypted); and, for each broadcast, the broadcast ID, stream ID, ingestion address and stream key YouTube issued (the key encrypted), plus the last broadcast status and error message YouTube reported. We do not sell this data, use it for advertising, or share it with third parties, and we comply with the Google API Services User Data Policy, including the Limited Use requirements.",
+        "Refresh and deletion: the channel name and thumbnail are fetched again from YouTube once a day, and an account that cannot be verified for 30 days is deleted. Broadcast status and error text are refreshed continuously while a broadcast is live, and deleted 30 days after the last check once it has ended. When a user disconnects their YouTube account in 247streams, all of the data above is deleted immediately. If a user revokes access in their Google account settings, the daily check detects it and deletes all of it within 1 day.",
+        "Users can disconnect inside 247streams at any time, or revoke access via the Google security settings page. Contact: louverabe@gmail.com. Only a session cookie is used to keep users signed in; no advertising or analytics cookies are used.",
       ],
       links: [
         { label: "YouTube Terms of Service", href: YT_TOS },
@@ -287,7 +291,7 @@ const privacy: LegalDoc = {
     {
       heading: "12. 개인정보 보호책임자와 문의처",
       paragraphs: [
-        "개인정보와 관련한 문의, 열람·삭제 요청, 불만 처리는 아래로 연락해 주세요. 개인정보 침해에 대한 상담은 개인정보침해신고센터(국번 없이 118), 개인정보분쟁조정위원회(1833-6972)에도 할 수 있습니다.",
+        "개인정보와 관련한 문의, 열람·삭제 요청, 불만 처리는 이메일 louverabe@gmail.com 으로 연락해 주세요. 개인정보 침해에 대한 상담은 개인정보침해신고센터(국번 없이 118), 개인정보분쟁조정위원회(1833-6972)에도 할 수 있습니다.",
       ],
     },
     {

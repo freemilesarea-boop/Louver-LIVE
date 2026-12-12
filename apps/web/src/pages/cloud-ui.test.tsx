@@ -2082,6 +2082,11 @@ describe("the documents signup links to", () => {
     expect(screen.getByText(/복원할 수 없는 해시 값으로만 저장/)).toBeInTheDocument();
     expect(screen.getByText(/스트림 키\(암호화하여 저장\)/)).toBeInTheDocument();
     expect(screen.getAllByText(/youtube\.force-ssl/).length).toBeGreaterThan(0);
+    // YouTube API policy III.A.2i: a contact a reviewer can actually use.
+    expect(screen.getByRole("link", { name: "louverabe@gmail.com" })).toHaveAttribute(
+      "href",
+      "mailto:louverabe@gmail.com",
+    );
   });
 });
 
