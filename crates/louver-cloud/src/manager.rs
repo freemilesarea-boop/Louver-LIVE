@@ -42,15 +42,52 @@ const TICK: std::time::Duration = std::time::Duration::from_secs(1);
 ///
 /// The supervisor's own backoff caps at 60 seconds and would retry for ever,
 /// which is right for a desktop a person is watching and wrong for a server.
-/// §5 asks for a ceiling, so past this the broadcast becomes `FAILED` and the
-/// thread stops rather than reconnecting into the night.
 /// How often the clock is checked. A minute's granularity is what a schedule
 /// form offers, so half of that is enough to never be late.
 const SCHEDULE_TICK: std::time::Duration = std::time::Duration::from_secs(30);
 /// How long before a held-back broadcast that failed to start is tried again.
 const RESUME_RETRY: std::time::Duration = std::time::Duration::from_secs(300);
 
-const MAX_RESTARTS: i64 = 10;
+/// §5 asks for a ceiling, so a broadcast that cannot be kept on air is
+/// eventually given up (`FAILED`) rather than reconnecting for ever.
+///
+/// The ceiling is on *time spent failing*, not on a count of restarts. It used
+/// to be `restart_count > 10`, and that count is never reset while the
+/// broadcast runs — so a 24/7 stream that YouTube's ingest dropped once a day,
+/// and that came back within seconds every time, was switched off for good on
+/// roughly its eleventh day. The production DB on 2026-12-16 showed exactly
+/// that: almost every reconnect was YouTube closing the TLS session, every one
+/// of them recovered, and the broadcasts that had been up longest were the
+/// ones found `FAILED`.
+const GIVE_UP_AFTER: std::time::Duration = std::time::Duration::from_secs(2 * 60 * 60);
+/// How long output has to flow before the broadcast counts as recovered. Not
+/// zero: a stream YouTube accepts and then rejects a second later (a wrong or
+/// ended key) has "produced output", and must not reset the clock each time.
+const HEALTHY_FOR: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Decides when a broadcast has been failing long enough to give up on.
+#[derive(Debug, Default)]
+struct FailureClock {
+    healthy_since: Option<std::time::Instant>,
+    failing_since: Option<std::time::Instant>,
+}
+
+impl FailureClock {
+    /// One observation per tick. `true` means: give up now.
+    fn observe(&mut self, live: bool, now: std::time::Instant) -> bool {
+        if live {
+            let since = *self.healthy_since.get_or_insert(now);
+            if now.duration_since(since) >= HEALTHY_FOR {
+                self.failing_since = None;
+            }
+            false
+        } else {
+            self.healthy_since = None;
+            let since = *self.failing_since.get_or_insert(now);
+            now.duration_since(since) >= GIVE_UP_AFTER
+        }
+    }
+}
 
 /// Makes the thing that launches a broadcast's process.
 ///
@@ -1338,6 +1375,7 @@ fn run_until_stopped(
     // how many relaunches had happened by then.
     let mut pass_began_at: i64 = 0;
     let mut seen_restarts: i64 = 0;
+    let mut failures = FailureClock::default();
     loop {
         if stop.load(Ordering::SeqCst) {
             let _ = rt.stop(true);
@@ -1422,11 +1460,12 @@ fn run_until_stopped(
             watcher.maybe_poll(yt, db, broadcast_id);
         }
 
-        if rt.status().supervisor.restart_count as i64 > MAX_RESTARTS {
+        let live = rt.status().supervisor.state == louver_core::StreamState::Live;
+        if failures.observe(live, std::time::Instant::now()) {
             let _ = rt.stop(true);
             let _ = db.record_failure(
                 broadcast_id,
-                &format!("{MAX_RESTARTS}회 연속 재시작에도 방송이 유지되지 않았습니다"),
+                "2시간 동안 다시 연결을 시도했지만 방송이 유지되지 않아 중단했습니다",
             );
             let _ = db.give_up(broadcast_id);
             // Nothing is going to bring this back by itself, so it is an ending
@@ -1649,6 +1688,15 @@ impl YoutubeWatch {
     const LIMIT: u32 = 30;
     /// Then one, two, five minutes, and five minutes from then on.
     const SLOW_BACKOFF: [u64; 3] = [60, 120, 300];
+    /// Once YouTube says the broadcast is live, it is only re-confirmed every
+    /// half hour. Asking every five minutes cost two units each time, so a
+    /// healthy 24/7 broadcast spent 576 units a day just being looked at; with
+    /// twenty of them that is more than the whole 10,000 unit allowance, and
+    /// on 2026-12-16 every broadcast's log showed the quota running out daily
+    /// — which is also what locks a new member out of connecting a channel.
+    /// Half-hourly is 96 a day. What it costs is noticing a broadcast that
+    /// YouTube ended by itself up to thirty minutes later.
+    const LIVE_RECHECK: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
     fn interval(&self) -> std::time::Duration {
         if self.polls < Self::LIMIT {
@@ -1702,6 +1750,11 @@ impl YoutubeWatch {
                     self.warned = None;
                     return;
                 }
+                if seen.status == crate::youtube::LIVE {
+                    self.warned = None;
+                    self.next = std::time::Instant::now() + Self::LIVE_RECHECK;
+                    return;
+                }
                 // The encoder is healthy and YouTube is not live. Said once the
                 // fast phase has run out of patience, so a broadcast that
                 // simply takes thirty seconds does not alarm anyone — and said
@@ -1745,6 +1798,12 @@ mod youtube_watch_tests {
         let w = YoutubeWatch::default();
         assert_eq!(w.interval().as_secs(), 10);
         assert_eq!(YoutubeWatch::LIMIT, 30, "30 x 10s is the five minutes YouTube usually needs 20s of");
+    }
+
+    #[test]
+    fn a_live_broadcast_costs_under_a_hundred_units_a_day() {
+        let per_day = 24 * 60 * 60 / YoutubeWatch::LIVE_RECHECK.as_secs();
+        assert!(per_day * 2 <= 100, "two list calls per check: {} units", per_day * 2);
     }
 
     #[test]
@@ -1966,5 +2025,63 @@ mod pass_tests {
     #[test]
     fn an_unknown_playlist_length_never_ends_the_broadcast() {
         assert!(!pass_complete(0.0, 10_000, 0));
+    }
+}
+
+#[cfg(test)]
+mod failure_clock_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_daily_drop_that_recovers_is_never_given_up() {
+        // Thirty days, one short drop a day: the old restart counter gave up on
+        // day eleven.
+        let mut c = FailureClock::default();
+        let mut t = Instant::now();
+        for _ in 0..30 {
+            for _ in 0..(24 * 60) {
+                assert!(!c.observe(true, t));
+                t += Duration::from_secs(60);
+            }
+            for _ in 0..3 {
+                assert!(!c.observe(false, t));
+                t += Duration::from_secs(10);
+            }
+        }
+    }
+
+    #[test]
+    fn an_outage_shorter_than_the_ceiling_is_ridden_out() {
+        let mut c = FailureClock::default();
+        let t0 = Instant::now();
+        assert!(!c.observe(true, t0));
+        assert!(!c.observe(false, t0 + Duration::from_secs(1)));
+        assert!(!c.observe(false, t0 + Duration::from_secs(45 * 60)));
+        assert!(!c.observe(true, t0 + Duration::from_secs(46 * 60)));
+    }
+
+    #[test]
+    fn failing_for_the_whole_ceiling_gives_up() {
+        let mut c = FailureClock::default();
+        let t0 = Instant::now();
+        assert!(!c.observe(false, t0));
+        assert!(c.observe(false, t0 + GIVE_UP_AFTER));
+    }
+
+    #[test]
+    fn a_moment_of_output_between_failures_does_not_reset_the_clock() {
+        // A rejected key: YouTube takes a few bytes, then closes. Over and over.
+        let mut c = FailureClock::default();
+        let t0 = Instant::now();
+        let mut t = t0;
+        let mut gave_up = false;
+        while t < t0 + GIVE_UP_AFTER + Duration::from_secs(60) {
+            c.observe(true, t);
+            t += Duration::from_secs(5);
+            gave_up |= c.observe(false, t);
+            t += Duration::from_secs(20);
+        }
+        assert!(gave_up);
     }
 }
