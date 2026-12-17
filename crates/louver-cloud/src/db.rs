@@ -1746,6 +1746,41 @@ impl CloudDb {
         Ok(true)
     }
 
+    /// PayApp notifications for revenue reporting ([`crate::oogam`]), oldest first.
+    ///
+    /// `since` (UTC, `YYYY-MM-DD HH:MM:SS`) limits to notifications processed
+    /// from then on; `None` is everything. `mul_no`, when given, limits to the
+    /// one payment and its reversals. The account email is here only so an
+    /// operator can exclude an account; it is never sent anywhere.
+    pub fn revenue_events(&self, since: Option<&str>, mul_no: Option<&str>) -> Result<Vec<RevenueEvent>> {
+        let conn = self.conn.lock().unwrap();
+        let mut st = conn.prepare(
+            "SELECT e.provider_event_key, e.pay_state, e.amount_krw, e.pay_date, e.processed_at,
+                    b.plan_id, p.label, u.email
+             FROM billing_events e
+             LEFT JOIN billing_subscriptions b ON b.id = e.billing_id
+             LEFT JOIN plans p ON p.id = b.plan_id
+             LEFT JOIN users u ON u.id = e.user_id
+             WHERE e.provider = 'payapp'
+               AND (?1 IS NULL OR e.processed_at >= ?1)
+               AND (?2 IS NULL OR e.provider_event_key = ?2 OR e.provider_event_key LIKE ?2 || ':%')
+             ORDER BY e.processed_at, e.provider_event_key",
+        )?;
+        let rows = st.query_map(params![since, mul_no], |r| {
+            Ok(RevenueEvent {
+                event_key: r.get(0)?,
+                pay_state: r.get(1)?,
+                amount_krw: r.get(2)?,
+                pay_date: r.get(3)?,
+                processed_at: r.get(4)?,
+                plan_id: r.get(5)?,
+                plan_label: r.get(6)?,
+                email: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
     /// This user's payment notifications, newest first. For support questions.
     pub fn billing_events_for(&self, user_id: &str, limit: i64) -> Result<Vec<BillingEventRow>> {
         let conn = self.conn.lock().unwrap();
@@ -3678,6 +3713,22 @@ pub struct BillingMismatch {
     pub billing_status: String,
     pub cancelled_at: Option<String>,
     pub entitlement_status: String,
+}
+
+/// One PayApp notification, as revenue reporting reads it. See
+/// [`CloudDb::revenue_events`].
+#[derive(Debug, Clone, Default)]
+pub struct RevenueEvent {
+    pub event_key: String,
+    pub pay_state: String,
+    pub amount_krw: i64,
+    /// PayApp's own time, Korea local, `YYYY-MM-DD HH:MM:SS`.
+    pub pay_date: Option<String>,
+    /// When this server took the notification, UTC.
+    pub processed_at: String,
+    pub plan_id: Option<String>,
+    pub plan_label: Option<String>,
+    pub email: Option<String>,
 }
 
 /// One row of the payment ledger, as an account screen may show it.

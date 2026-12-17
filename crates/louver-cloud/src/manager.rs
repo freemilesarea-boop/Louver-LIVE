@@ -303,6 +303,8 @@ pub struct BroadcastManager {
     /// When the daily YouTube data check last ran. In memory: a restart simply
     /// runs it again, which costs one `channels.list` per account.
     youtube_maintained: Arc<Mutex<Option<std::time::Instant>>>,
+    /// When revenue was last resent to Oogam. In memory, like the above.
+    oogam_synced: Arc<Mutex<Option<std::time::Instant>>>,
 }
 
 impl std::fmt::Debug for BroadcastManager {
@@ -333,6 +335,7 @@ impl BroadcastManager {
             resume_tried: Arc::new(Mutex::new(HashMap::new())),
             youtube: None,
             youtube_maintained: Arc::new(Mutex::new(None)),
+            oogam_synced: Arc::new(Mutex::new(None)),
             remote: None,
             encode_budget: crate::entitlement::encoding_budget(),
         }
@@ -979,6 +982,24 @@ impl BroadcastManager {
         Some(done)
     }
 
+    /// Resend the last week of revenue to Oogam, at most once a day. See
+    /// [`crate::oogam::sync_recent`]. Silent when no token is configured.
+    pub fn sync_oogam_daily(&self) {
+        const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+        {
+            let mut last = self.oogam_synced.lock().unwrap();
+            if last.is_some_and(|t| t.elapsed() < DAY) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        match crate::oogam::sync_recent(&self.db) {
+            None => {}
+            Some(Ok(n)) => say("-", "oogam", &format!("일일 매출 재전송: {n}건")),
+            Some(Err(e)) => say("-", "oogam", &format!("일일 매출 재전송 실패 (내일 다시): {e}")),
+        }
+    }
+
     pub fn spawn_scheduler(&self) -> std::thread::JoinHandle<()> {
         let mgr = self.clone();
         std::thread::spawn(move || {
@@ -1021,6 +1042,8 @@ impl BroadcastManager {
                 // refresh every connected channel, delete what Google says was
                 // revoked, clear stale broadcast status. Policy III.E.4.
                 mgr.maintain_youtube_daily();
+                // Company revenue's safety net: anything a push missed.
+                mgr.sync_oogam_daily();
                 std::thread::sleep(SCHEDULE_TICK);
             }
         })

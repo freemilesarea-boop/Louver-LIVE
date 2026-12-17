@@ -991,3 +991,29 @@ fn a_reply_is_parsed_the_way_payapp_writes_one() {
     }
     assert_eq!(billing::parse_query("a=b=c").get("a").unwrap(), "b=c");
 }
+
+#[test]
+fn a_reversal_under_the_payments_own_id_is_recorded_not_dropped() {
+    // PayApp sends 승인취소 with the same `mul_no` as the payment it reverses.
+    // Keyed by `mul_no` alone it collided with the payment and was thrown away
+    // as a repeat, so a refund never reached the ledger.
+    let e = env();
+    let out = e.pay.checkout(&e.user, "pro", "01012345678").unwrap();
+    e.pay.handle_feedback(&e.feedback(&[("var1", &out.billing_id), ("mul_no", "550001")]));
+
+    let reversal = e.feedback(&[("var1", &out.billing_id), ("pay_state", "9"), ("mul_no", "550001")]);
+    assert!(matches!(e.pay.handle_feedback(&reversal), FeedbackOutcome::Recorded(_)));
+    assert_eq!(e.pay.handle_feedback(&reversal), FeedbackOutcome::AlreadyHandled, "and still only once");
+
+    assert_eq!(e.db.billing_events_for(&e.user, 10).unwrap().len(), 2);
+    assert_eq!(e.billing().status, BillingStatus::PaymentFailed);
+
+    // And it reads back as one cancelled payment for revenue reporting.
+    let built = louver_cloud::oogam::build(&e.db.revenue_events(None, None).unwrap(), &Default::default());
+    assert_eq!(built.entries.len(), 1);
+    let entry = &built.entries[0].0;
+    assert_eq!(entry.external_id, "payapp:550001");
+    assert_eq!(entry.status, "CANCELED");
+    assert_eq!(entry.refund_amount, 39_900);
+    assert_eq!(entry.product.as_deref(), Some("Pro"));
+}

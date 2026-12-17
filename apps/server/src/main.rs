@@ -225,6 +225,124 @@ fn audit_plans(args: &[String]) -> std::process::ExitCode {
 /// both `--fix` and `--yes` are given, and even then it only ever touches the
 /// accounts printed above — the query finds cancelled-but-still-entitled, never
 /// "everyone on Basic".
+/// Send every PayApp payment to Oogam's revenue ledger, once, by hand.
+///
+/// Preview by default: counts, totals, and what will not be sent and why.
+/// `--yes` sends, 500 at a time. `--exclude <email>` (repeatable) leaves an
+/// account out, as does `OOGAM_REVENUE_EXCLUDE_EMAILS`. Safe to run again: Oogam
+/// overwrites on the same `externalId`.
+fn oogam_backfill(args: &[String]) -> std::process::ExitCode {
+    use louver_cloud::oogam;
+    let data = std::path::PathBuf::from(
+        std::env::var("LOUVER_DATA_DIR").unwrap_or_else(|_| "/var/lib/louver".into()),
+    );
+    let db = match louver_cloud::CloudDb::open(&data.join("cloud.db")) {
+        Ok(db) => db,
+        Err(e) => {
+            eprintln!("[louver] 데이터베이스를 열 수 없습니다 ({}): {e}", data.display());
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let events = match db.revenue_events(None, None) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("[louver] 결제 기록을 읽을 수 없습니다: {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let mut exclude = oogam::env_exclusions();
+    for (i, a) in args.iter().enumerate() {
+        if a == "--exclude" {
+            if let Some(v) = args.get(i + 1) {
+                exclude.insert(v.trim().to_lowercase());
+            }
+        }
+    }
+
+    let built = oogam::build(&events, &exclude);
+    let entries: Vec<oogam::Entry> = built.entries.into_iter().map(|(e, _)| e).collect();
+    let count = |s: &str| entries.iter().filter(|e| e.status == s).count();
+    let paid_total: i64 = entries.iter().map(|e| e.amount).sum();
+    let refund_total: i64 = entries.iter().map(|e| e.refund_amount).sum();
+
+    println!("== 오감 매출 보내기 (처음 한 번)");
+    println!("  페이앱 알림 {}건", events.len());
+    if !exclude.is_empty() {
+        println!(
+            "  제외 계정: {} → 알림 {}건 제외",
+            exclude.iter().cloned().collect::<Vec<_>>().join(", "),
+            built.excluded
+        );
+    }
+    println!(
+        "  보낼 매출 {}건: PAID {} · CANCELED {} · REFUNDED {}",
+        entries.len(),
+        count("PAID"),
+        count("CANCELED"),
+        count("REFUNDED")
+    );
+    for cat in ["월 구독", "기업 구독"] {
+        let (n, sum) =
+            entries.iter().filter(|e| e.category == cat).fold((0, 0i64), |(n, s), e| (n + 1, s + e.amount));
+        if n > 0 {
+            println!("    {cat}: {n}건 {sum}원");
+        }
+    }
+    println!(
+        "  결제 합계 {paid_total}원 · 환불 합계 {refund_total}원 · 순매출 {}원",
+        paid_total - refund_total
+    );
+    if !built.suspects.is_empty() {
+        println!("\n  누락 의심 (보내지 않음, 페이앱에서 직접 확인하세요):");
+        for e in &built.suspects {
+            println!(
+                "    {} pay_state={} {}원 {} [{}]",
+                e.pay_date.as_deref().unwrap_or(&e.processed_at),
+                e.pay_state,
+                e.amount_krw,
+                e.plan_label.as_deref().unwrap_or("-"),
+                e.email.as_deref().unwrap_or("-")
+            );
+        }
+    }
+    if !built.orphans.is_empty() {
+        println!("\n  원래 결제가 없는 취소 (보내지 않음): {}건", built.orphans.len());
+        for e in &built.orphans {
+            println!(
+                "    {} pay_state={} {}원 [{}]",
+                e.processed_at,
+                e.pay_state,
+                e.amount_krw,
+                e.email.as_deref().unwrap_or("-")
+            );
+        }
+    }
+
+    if !args.iter().any(|a| a == "--yes") {
+        println!("\n미리보기입니다. 실제로 보내려면 같은 명령 끝에 --yes 를 붙이세요.");
+        return std::process::ExitCode::SUCCESS;
+    }
+    if entries.is_empty() {
+        println!("보낼 것이 없습니다.");
+        return std::process::ExitCode::SUCCESS;
+    }
+    let Some(client) = oogam::Client::from_env(std::time::Duration::from_secs(30)) else {
+        eprintln!("[louver] OOGAM_REVENUE_TOKEN 이 설정되어 있지 않아 보내지 않았습니다.");
+        return std::process::ExitCode::FAILURE;
+    };
+    println!("\n{} 로 {}건을 {}건씩 보냅니다...", client.url(), entries.len(), oogam::BATCH);
+    match client.send(&entries) {
+        Ok(r) => {
+            println!("완료: 받음 {} · 저장 {} · 건너뜀 {}", r.received, r.saved, r.skipped);
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("[louver] 전송 실패: {e}\n  다시 실행해도 됩니다 (같은 결제는 덮어씁니다).");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
 fn audit_billing(args: &[String]) -> std::process::ExitCode {
     let data = std::path::PathBuf::from(
         std::env::var("LOUVER_DATA_DIR").unwrap_or_else(|_| "/var/lib/louver".into()),
@@ -832,6 +950,10 @@ async fn main() -> std::process::ExitCode {
     // Cancelled at the provider, but still holding the plan here.
     if args.iter().any(|a| a == "--audit-billing") {
         return audit_billing(&args);
+    }
+    // Every payment to Oogam's revenue ledger, once. Preview unless --yes.
+    if args.iter().any(|a| a == "--oogam-backfill") {
+        return oogam_backfill(&args);
     }
     // What is running, where it is sending, and what FFmpeg has said about it.
     //

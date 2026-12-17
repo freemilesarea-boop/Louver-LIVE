@@ -592,10 +592,20 @@ impl Payapp {
         // arriving ten times is one. Without it — PayApp may omit it for a state
         // that is not a payment — a deterministic composite, so a repeat is still
         // a repeat rather than a fresh grant.
-        let event_key = if field("mul_no").is_empty() {
+        //
+        // A reversal of an approved payment arrives under the *same* `mul_no`
+        // as the payment it reverses. Keyed by `mul_no` alone it collided with
+        // that payment's row and was dropped as a repeat, so a refund was never
+        // recorded at all. Anything that is not the payment itself is keyed
+        // `mul_no:state` — still one row per notification, and the payment's
+        // own key is unchanged, so rows already in the ledger keep matching.
+        let mul_no = field("mul_no");
+        let event_key = if mul_no.is_empty() {
             format!("{}:{}:{}", record.id, pay_state, field("pay_date"))
+        } else if pay_state == pay_state::PAID {
+            mul_no.to_string()
         } else {
-            field("mul_no").to_string()
+            format!("{mul_no}:{pay_state}")
         };
 
         let paid = pay_state == pay_state::PAID;
@@ -637,6 +647,12 @@ impl Payapp {
             // else happens — the whole point of §4.
             Ok(false) => FeedbackOutcome::AlreadyHandled,
             Ok(true) => {
+                // Company revenue (오감). On its own thread with its own timeout:
+                // nothing here waits for it, and a failure is resent by the
+                // daily sync.
+                if paid || pay_state::is_reversal(&pay_state) {
+                    crate::oogam::push_payment_in_background(&self.db, mul_no);
+                }
                 if !paid {
                     return FeedbackOutcome::Recorded(pay_state::describe(&pay_state));
                 }

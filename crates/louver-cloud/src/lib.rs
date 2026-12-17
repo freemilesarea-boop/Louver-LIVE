@@ -26,6 +26,7 @@ pub mod lease;
 pub mod manager;
 pub mod media_audit;
 pub mod models;
+pub mod oogam;
 pub mod runner;
 pub mod schedule;
 pub mod storage;
