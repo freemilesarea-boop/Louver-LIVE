@@ -43,5 +43,5 @@ export function prerender(): PrerenderedPage[] {
   return [...marketing, ...legal];
 }
 
-export { robotsTxt, sitemapXml } from "./head";
+export { llmsFullTxt, llmsTxt, robotsTxt, rssXml, sitemapXml } from "./head";
 export { SITE_ORIGIN } from "./content";

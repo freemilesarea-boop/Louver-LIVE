@@ -11,6 +11,13 @@
  */
 import {
   LEGAL_PAGES,
+  LOGO_PATH,
+  OG_IMAGE,
+  PATH_LABELS,
+  PLAN_INCLUDES,
+  PUBLIC_ENTERPRISE,
+  SITE_VERIFICATION,
+  formatKrw,
   PRIVATE_PATHS,
   PUBLIC_PAGES,
   PUBLIC_PLANS,
@@ -20,7 +27,7 @@ import {
   sitemapPaths,
 } from "./content";
 import type { LegalSeo, PublicPage } from "./content";
-import { LEGAL_CONTENT } from "../pages/legal-content";
+import { LEGAL_CONTENT, OPERATOR } from "../pages/legal-content";
 
 /** What the head builder needs, whichever kind of page it is. */
 export interface HeadInput {
@@ -81,8 +88,19 @@ const ORGANISATION = {
   "@id": `${SITE_ORIGIN}/#organization`,
   name: SITE_NAME,
   url: `${SITE_ORIGIN}/`,
+  logo: `${SITE_ORIGIN}${LOGO_PATH}`,
   description:
     "업로드한 영상을 클라우드 서버에서 YouTube로 송출하는 24시간 라이브 송출 서비스",
+  ...(OPERATOR.email
+    ? {
+        contactPoint: {
+          "@type": "ContactPoint",
+          contactType: "customer support",
+          email: OPERATOR.email,
+          availableLanguage: ["ko"],
+        },
+      }
+    : {}),
 };
 
 const WEBSITE = {
@@ -182,7 +200,18 @@ export function headFor(input: HeadInput): string {
   const robots = input.indexable
     ? "index,follow,max-image-preview:large"
     : "noindex,follow";
+  const image = `${SITE_ORIGIN}${OG_IMAGE.path}`;
+  const verification =
+    input.path === "/"
+      ? [
+          SITE_VERIFICATION.google &&
+            `<meta name="google-site-verification" content="${escapeHtml(SITE_VERIFICATION.google)}" />`,
+          SITE_VERIFICATION.naver &&
+            `<meta name="naver-site-verification" content="${escapeHtml(SITE_VERIFICATION.naver)}" />`,
+        ].filter((t): t is string => !!t)
+      : [];
   return [
+    ...verification,
     `<title>${title}</title>`,
     `<meta name="description" content="${description}" />`,
     `<meta name="robots" content="${robots}" />`,
@@ -193,11 +222,15 @@ export function headFor(input: HeadInput): string {
     `<meta property="og:title" content="${title}" />`,
     `<meta property="og:description" content="${description}" />`,
     `<meta property="og:url" content="${url}" />`,
-    // `summary` and not `summary_large_image`: there is no share image yet, and
-    // naming a card size we cannot fill would just render an empty box.
-    `<meta name="twitter:card" content="summary" />`,
+    `<meta property="og:image" content="${image}" />`,
+    `<meta property="og:image:width" content="${OG_IMAGE.width}" />`,
+    `<meta property="og:image:height" content="${OG_IMAGE.height}" />`,
+    `<meta property="og:image:alt" content="${escapeHtml(OG_IMAGE.alt)}" />`,
+    `<meta name="twitter:card" content="summary_large_image" />`,
     `<meta name="twitter:title" content="${title}" />`,
     `<meta name="twitter:description" content="${description}" />`,
+    `<meta name="twitter:image" content="${image}" />`,
+    `<link rel="alternate" type="application/rss+xml" title="${SITE_NAME}" href="${SITE_ORIGIN}/rss.xml" />`,
     structuredData(input),
   ].join("\n    ");
 }
@@ -213,11 +246,36 @@ export function headFor(input: HeadInput): string {
  * screens out of the index, and keep the crawl budget on the pages that have
  * something to read.
  */
+/**
+ * Crawlers named on purpose: 네이버 (Yeti), Daum, Bing, and the AI search and
+ * answer engines. `*` already lets them in; naming them is for the reader of
+ * this file — the decision that answer engines may read the public pages was
+ * made deliberately, so that a question about 24시간 유튜브 라이브 can be
+ * answered with this service in it. A named group replaces `*` for that bot,
+ * so it carries the same Disallow lines.
+ */
+export const NAMED_CRAWLERS = [
+  "Yeti",
+  "Daumoa",
+  "Bingbot",
+  "GPTBot",
+  "OAI-SearchBot",
+  "ChatGPT-User",
+  "ClaudeBot",
+  "Claude-SearchBot",
+  "Claude-User",
+  "PerplexityBot",
+  "Google-Extended",
+] as const;
+
 export function robotsTxt(): string {
+  const rules = ["Allow: /", ...PRIVATE_PATHS.map((p) => `Disallow: ${p}`)];
   return [
     "User-agent: *",
-    "Allow: /",
-    ...PRIVATE_PATHS.map((p) => `Disallow: ${p}`),
+    ...rules,
+    "",
+    ...NAMED_CRAWLERS.map((bot) => `User-agent: ${bot}`),
+    ...rules,
     "",
     `Sitemap: ${SITE_ORIGIN}/sitemap.xml`,
     "",
@@ -253,4 +311,106 @@ export function allHeadInputs(): HeadInput[] {
     ...PUBLIC_PAGES.map((p) => headInputFor(p)),
     ...LEGAL_PAGES.map((p) => headInputFor(p)),
   ];
+}
+
+/* ------------------------------------------------------------- llms.txt */
+
+function planLines(): string[] {
+  return [
+    ...PUBLIC_PLANS.map(
+      (p) =>
+        `- ${p.label}: 월 ${formatKrw(p.monthlyKrw)} — 동시 송출 ${p.concurrent}개, 저장 ${p.storageGb}GB, 파일당 최대 ${p.uploadGb}GB, 저장 방송 ${p.broadcasts}개`,
+    ),
+    `- Enterprise: 채널 ${PUBLIC_ENTERPRISE.minChannels}개 이상, 채널당 월 ${formatKrw(PUBLIC_ENTERPRISE.pricePerChannelKrw)} — 채널당 저장 ${PUBLIC_ENTERPRISE.storageGbPerChannel}GB`,
+  ];
+}
+
+const LLMS_SUMMARY =
+  "247streams는 업로드한 영상 파일을 클라우드 서버가 YouTube 라이브로 24시간 송출하는 한국어 웹 서비스입니다. 이용자의 PC나 OBS를 켜 두지 않아도 방송이 유지되며, 플레이리스트 송출, 반복 재생, 예약 시작·종료, 끊김 시 자동 재연결을 제공합니다. 실시간 카메라·화면 캡처 방송은 지원하지 않습니다.";
+
+/**
+ * `/llms.txt` — the site in one page, for answer engines.
+ *
+ * Written from the same content as the HTML, so it cannot say anything the
+ * pages do not. The format is the llms.txt proposal: a title, a one-paragraph
+ * summary, then sections of links with a line each.
+ */
+export function llmsTxt(): string {
+  const pages = [...PUBLIC_PAGES, ...LEGAL_PAGES];
+  return [
+    `# ${SITE_NAME}`,
+    "",
+    `> ${LLMS_SUMMARY}`,
+    "",
+    "## 요금제 (월 정기결제, PayApp)",
+    "",
+    ...planLines(),
+    "",
+    "## 모든 요금제에 포함",
+    "",
+    ...PLAN_INCLUDES.map((f) => `- ${f}`),
+    "",
+    "## 페이지",
+    "",
+    ...pages.map((p) => `- [${PATH_LABELS[p.path] ?? p.title}](${canonicalFor(p.path)}): ${p.description}`),
+    "",
+    "## 자세한 내용",
+    "",
+    `- [전체 본문](${SITE_ORIGIN}/llms-full.txt): 모든 안내 페이지의 본문과 자주 묻는 질문`,
+    "",
+  ].join("\n");
+}
+
+/** `/llms-full.txt` — every public page's text and questions, in Markdown. */
+export function llmsFullTxt(): string {
+  const out: string[] = [`# ${SITE_NAME}`, "", `> ${LLMS_SUMMARY}`, ""];
+  for (const page of PUBLIC_PAGES.filter((p) => p.indexable)) {
+    out.push(`## ${page.h1}`, "", `출처: ${canonicalFor(page.path)}`, "", page.lead, "");
+    for (const section of page.sections) {
+      out.push(`### ${section.heading}`, "");
+      for (const para of section.body) out.push(para, "");
+      if (section.points) out.push(...section.points.map((pt) => `- ${pt}`), "");
+    }
+    if (page.path === "/pricing/") {
+      out.push("### 요금표", "", ...planLines(), "");
+    }
+    out.push("### 자주 묻는 질문", "");
+    for (const f of page.faq) out.push(`**${f.q}**`, "", f.a, "");
+  }
+  return out.join("\n");
+}
+
+/* --------------------------------------------------------------- rss.xml */
+
+/**
+ * `/rss.xml` — the guide pages as a feed. 네이버 서치어드바이저 takes an RSS
+ * feed alongside the sitemap and uses it to find pages. No `pubDate`: the build
+ * knows no real date for a page, for the same reason the sitemap has no
+ * `lastmod`.
+ */
+export function rssXml(): string {
+  const x = (v: string) => escapeHtml(v);
+  const items = PUBLIC_PAGES.filter((p) => p.indexable).map((p) =>
+    [
+      "    <item>",
+      `      <title>${x(p.title)}</title>`,
+      `      <link>${canonicalFor(p.path)}</link>`,
+      `      <guid isPermaLink="true">${canonicalFor(p.path)}</guid>`,
+      `      <description>${x(p.description)}</description>`,
+      "    </item>",
+    ].join("\n"),
+  );
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<rss version="2.0">',
+    "  <channel>",
+    `    <title>${SITE_NAME}</title>`,
+    `    <link>${SITE_ORIGIN}/</link>`,
+    `    <description>${x(LLMS_SUMMARY)}</description>`,
+    "    <language>ko</language>",
+    ...items,
+    "  </channel>",
+    "</rss>",
+    "",
+  ].join("\n");
 }

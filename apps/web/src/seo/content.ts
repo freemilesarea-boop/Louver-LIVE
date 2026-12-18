@@ -20,6 +20,30 @@ export const SITE_ORIGIN = "https://247streams.kr";
 export const SITE_NAME = "247streams";
 
 /**
+ * Ownership codes from Google Search Console and 네이버 서치어드바이저.
+ *
+ * Each console hands out a `<meta>` tag when the site is registered; only the
+ * `content` value goes here. Empty means "not registered yet", and no tag is
+ * written — an empty verification tag proves nothing and only looks broken.
+ * These are not secrets: the consoles expect them to be public in the HTML.
+ */
+export const SITE_VERIFICATION = {
+  google: "",
+  naver: "",
+};
+
+/** The share image, 1200×630, in `apps/web/public`. */
+export const OG_IMAGE = {
+  path: "/og.png",
+  width: 1200,
+  height: 630,
+  alt: "247streams — 유튜브 24시간 라이브 자동 송출",
+};
+
+/** A square raster logo, for the Organization in structured data. */
+export const LOGO_PATH = "/logo.png";
+
+/**
  * How a public URL is spelled.
  *
  * The server serves the built files with `ServeDir`, which answers
@@ -62,6 +86,11 @@ export interface PublicPage {
   related: string[];
   /** Included in the sitemap, and indexable. False keeps it out of both. */
   indexable: boolean;
+  /**
+   * Whether the page gets a link in the header. The footer links every page;
+   * the header keeps to the main few, so it still fits one line on a phone.
+   */
+  inHeader?: boolean;
 }
 
 /* ---------------------------------------------------------------------- *\
@@ -224,7 +253,7 @@ const HOME: PublicPage = {
       a: "현재는 무료 요금제가 없습니다. 월 구독 요금제를 제공하며, 가장 낮은 요금제는 월 19,900원입니다.",
     },
   ],
-  related: ["/youtube-24-live/", "/playlist-live/", "/pricing/"],
+  related: ["/youtube-24-live/", "/playlist-live/", "/music-live/", "/obs-alternative/", "/pricing/"],
   indexable: true,
 };
 
@@ -284,7 +313,7 @@ const YOUTUBE_24: PublicPage = {
       a: "요금제에 따라 다릅니다. Basic은 1개, Pro는 2개, Business는 3개를 동시에 송출할 수 있습니다.",
     },
   ],
-  related: ["/playlist-live/", "/youtube-live-streaming/", "/pricing/"],
+  related: ["/playlist-live/", "/scheduled-live/", "/youtube-live-streaming/", "/pricing/"],
   indexable: true,
 };
 
@@ -334,7 +363,7 @@ const PLAYLIST: PublicPage = {
       a: "방송 중인 플레이리스트의 구성 변경은 다음 방송에 적용됩니다. 지금 송출 중인 내용에는 반영되지 않습니다.",
     },
   ],
-  related: ["/youtube-24-live/", "/youtube-live-streaming/", "/pricing/"],
+  related: ["/youtube-24-live/", "/music-live/", "/youtube-live-streaming/", "/pricing/"],
   indexable: true,
 };
 
@@ -389,7 +418,7 @@ const LIVE_STREAMING: PublicPage = {
       a: "업로드한 영상을 기준으로 서버가 방송용 규격으로 변환해 송출합니다.",
     },
   ],
-  related: ["/youtube-24-live/", "/playlist-live/", "/pricing/"],
+  related: ["/youtube-24-live/", "/playlist-live/", "/obs-alternative/", "/pricing/"],
   indexable: true,
 };
 
@@ -447,12 +476,178 @@ const PRICING: PublicPage = {
   indexable: true,
 };
 
+const MUSIC_LIVE: PublicPage = {
+  path: "/music-live/",
+  title: "음악·수면·로파이 채널 24시간 라이브 만들기 | 247streams",
+  description:
+    "수면 음악, 재즈, 로파이, 백색소음 같은 음악·앰비언스 채널을 유튜브 24시간 라이브로 운영하는 방법. 음원 영상을 올리면 서버가 반복·플레이리스트로 계속 송출합니다.",
+  h1: "음악·앰비언스 채널을 24시간 라이브로 운영하기",
+  lead: "수면 음악, 재즈 카페, 로파이, 빗소리 같은 채널은 영상을 길게 틀어두는 것이 곧 방송입니다. 247streams는 그 영상을 서버에서 계속 내보냅니다.",
+  sections: [
+    {
+      heading: "음악 라이브가 24시간 방송과 잘 맞는 이유",
+      body: [
+        "음악·앰비언스 방송은 진행자가 화면 앞에 있을 필요가 없습니다. 필요한 것은 같은 품질로 끊김 없이 이어지는 영상과, 그 영상을 밤새 내보내 줄 송출 장비입니다.",
+        "247streams에서는 그 송출 장비가 서버입니다. 영상을 한 번 업로드하고 반복 재생이나 플레이리스트를 설정하면, 이용자가 컴퓨터를 꺼도 방송이 이어집니다.",
+      ],
+    },
+    {
+      heading: "자주 만드는 구성",
+      body: [],
+      points: [
+        "1~3시간짜리 음악 영상 하나를 무한 반복",
+        "트랙별 영상 여러 개를 플레이리스트로 묶어 순서대로 송출, 전체 반복",
+        "같은 영상을 여러 채널에서 각각 송출 — 동시 송출 수는 요금제에 따라 1~3개, Enterprise는 채널 수만큼",
+        "새벽·저녁처럼 정해진 시간대에만 켜지는 방송 — 요일별 예약 시작·종료",
+      ],
+    },
+    {
+      heading: "음원 저작권은 먼저 확인하세요",
+      body: [
+        "YouTube는 라이브 중에도 저작권 확인을 합니다. 직접 만든 곡, 이용 허락을 받은 곡, 라이선스 조건이 라이브 송출을 허용하는 음원을 쓰는 것이 안전합니다. 저작권 문제로 방송이 중단되거나 채널이 제한되는 것은 YouTube의 판단이며, 247streams가 막아 주거나 결과를 보장할 수 없습니다.",
+      ],
+    },
+  ],
+  faq: [
+    {
+      q: "1시간짜리 음악 영상 하나로 24시간 방송이 되나요?",
+      a: "네. 반복 재생을 켜면 영상이 끝날 때마다 처음부터 다시 송출하므로, 길이가 짧은 영상 하나로도 방송을 계속 유지할 수 있습니다.",
+    },
+    {
+      q: "트랙이 바뀔 때 소리가 끊기지는 않나요?",
+      a: "플레이리스트 항목들은 서버가 같은 방송 규격으로 변환한 뒤 하나의 스트림으로 이어서 보냅니다. 규격을 맞출 수 없는 조합은 방송 시작 전에 알려 줍니다.",
+    },
+    {
+      q: "여러 음악 채널을 한 계정으로 운영할 수 있나요?",
+      a: "가능합니다. Pro는 2개, Business는 3개 채널에 동시에 송출할 수 있고, 4개 이상은 Enterprise로 채널당 월 19,000원입니다.",
+    },
+    {
+      q: "저작권 있는 음악을 틀어도 되나요?",
+      a: "음원 사용 권한은 채널 운영자가 확인해야 합니다. 권한이 없는 음원은 YouTube에서 방송이 중단되거나 채널이 제한될 수 있습니다.",
+    },
+  ],
+  related: ["/playlist-live/", "/youtube-24-live/", "/pricing/"],
+  indexable: true,
+  inHeader: false,
+};
+
+const SCHEDULED_LIVE: PublicPage = {
+  path: "/scheduled-live/",
+  title: "유튜브 라이브 예약 송출 — 정해진 시각에 자동 시작·종료 | 247streams",
+  description:
+    "원하는 시각에 유튜브 라이브가 자동으로 시작되고 끝나도록 예약하는 방법. 시작·종료 시각과 반복 요일을 정해 두면 서버가 그 시각에 송출을 켜고 끕니다.",
+  h1: "유튜브 라이브 예약 송출, 정해진 시각에 자동으로",
+  lead: "새벽 6시 시작, 밤 11시 종료처럼 시간이 정해진 방송은 알람을 맞춰 두고 직접 켜는 대신 서버에 맡길 수 있습니다.",
+  sections: [
+    {
+      heading: "예약으로 정할 수 있는 것",
+      body: [],
+      points: [
+        "시작 시각 — 그 시각이 되면 서버가 송출을 시작합니다",
+        "종료 시각 (선택) — 정하지 않으면 직접 멈출 때까지 계속됩니다",
+        "반복 요일 — 매일 또는 원하는 요일마다 같은 시각에 다시 시작합니다",
+        "방송 구성 — 영상 하나 또는 플레이리스트, 반복 여부",
+      ],
+    },
+    {
+      heading: "서버가 예약을 처리하는 방식",
+      body: [
+        "예약은 서버에 저장되고, 서버가 주기적으로 확인해 시각이 되면 송출을 시작합니다. 이용자의 컴퓨터나 브라우저가 켜져 있을 필요가 없습니다.",
+        "서버 점검 등으로 시작 시각을 놓친 경우, 6시간 안이라면 늦게라도 시작합니다. 그보다 오래 지난 예약은 엉뚱한 시간에 방송이 켜지지 않도록 건너뜁니다. 예약으로 시작했는지, 요금제 문제로 시작하지 못했는지는 방송 기록에 남습니다.",
+      ],
+    },
+    {
+      heading: "이런 방송에 씁니다",
+      body: [
+        "아침 출근 시간대 음악 방송, 매주 같은 요일에 여는 정기 방송, 낮에는 쉬고 밤에만 켜는 수면 음악 방송처럼 시간표가 있는 채널에 맞습니다.",
+      ],
+    },
+  ],
+  faq: [
+    {
+      q: "예약해 두면 컴퓨터를 꺼도 되나요?",
+      a: "네. 예약은 서버에 저장되고 서버가 시각에 맞춰 송출을 시작하므로, 예약을 저장한 뒤에는 컴퓨터를 꺼도 됩니다.",
+    },
+    {
+      q: "매일 같은 시간에 방송을 켤 수 있나요?",
+      a: "반복 요일을 지정하면 선택한 요일마다 같은 시각에 방송이 다시 시작됩니다. 종료 시각을 함께 정하면 매번 같은 길이로 방송합니다.",
+    },
+    {
+      q: "예약 시각에 방송이 시작되지 않으면 어떻게 알 수 있나요?",
+      a: "방송 기록에 예약 시작 결과가 남습니다. 활성화된 요금제가 없어 시작하지 못한 경우에도 그 이유가 기록됩니다.",
+    },
+  ],
+  related: ["/youtube-24-live/", "/music-live/", "/pricing/"],
+  indexable: true,
+  inHeader: false,
+};
+
+const OBS_ALTERNATIVE: PublicPage = {
+  path: "/obs-alternative/",
+  title: "OBS 없이 유튜브 라이브 하기 — OBS와 서버 송출 비교 | 247streams",
+  description:
+    "OBS 없이 유튜브 라이브를 송출하는 방법과, OBS로 직접 방송할 때와 서버 송출의 차이. 녹화된 영상을 오래 틀어두는 방송이라면 PC 없이 서버에서 송출할 수 있습니다.",
+  h1: "OBS 없이 유튜브 라이브 하기",
+  lead: "OBS는 실시간 방송에 좋은 무료 프로그램입니다. 다만 미리 만든 영상을 오래 틀어두는 방송이라면, OBS를 켜 둔 PC 대신 서버가 송출을 맡을 수 있습니다.",
+  sections: [
+    {
+      heading: "OBS와 247streams는 하는 일이 다릅니다",
+      body: [
+        "OBS는 내 컴퓨터에서 화면·카메라·마이크를 실시간으로 합성해 보내는 프로그램입니다. 게임 방송, 캠 방송, 실시간 진행이 필요한 방송에는 OBS가 맞습니다.",
+        "247streams는 업로드해 둔 영상 파일을 서버가 송출하는 서비스입니다. 실시간 캡처나 화면 합성은 하지 않습니다. 대신 PC가 켜져 있지 않아도 방송이 이어집니다.",
+      ],
+    },
+    {
+      heading: "한눈에 비교",
+      body: [],
+      points: [
+        "송출하는 곳 — OBS: 내 PC / 247streams: 클라우드 서버",
+        "PC를 꺼도 방송 유지 — OBS: 아니요 / 247streams: 예",
+        "실시간 카메라·게임 화면 — OBS: 가능 / 247streams: 지원하지 않음",
+        "미리 만든 영상 반복·플레이리스트 — OBS: 설정해서 가능, PC 필요 / 247streams: 기본 기능",
+        "예약 시작·종료 — OBS: 별도 도구 필요 / 247streams: 기본 기능",
+        "비용 — OBS: 무료(PC·전기·회선은 별도) / 247streams: 월 19,900원부터",
+      ],
+    },
+    {
+      heading: "OBS에서 옮겨 오는 순서",
+      body: [],
+      points: [
+        "OBS에서 반복 재생하던 영상 파일을 그대로 업로드합니다",
+        "YouTube 계정을 연결하거나, OBS에 넣던 스트림 키를 등록합니다",
+        "반복 재생 또는 플레이리스트를 설정하고 방송을 시작합니다",
+        "방송이 시작된 것을 확인한 뒤 OBS와 PC를 끕니다",
+      ],
+    },
+  ],
+  faq: [
+    {
+      q: "OBS에서 쓰던 스트림 키를 그대로 쓸 수 있나요?",
+      a: "네. RTMP 주소와 스트림 키를 등록하는 방식을 지원합니다. 같은 키로 OBS와 동시에 송출하면 충돌하므로, OBS 송출은 먼저 멈춰 주세요.",
+    },
+    {
+      q: "OBS 장면 전환이나 자막 오버레이도 되나요?",
+      a: "아니요. 247streams는 업로드한 영상을 그대로 송출합니다. 오버레이나 자막이 필요하면 영상 파일에 미리 넣어 업로드해야 합니다.",
+    },
+    {
+      q: "게임 방송이나 캠 방송에도 쓸 수 있나요?",
+      a: "실시간으로 찍거나 캡처하는 방송은 지원하지 않습니다. 녹화해 둔 영상을 송출하는 용도로만 쓸 수 있습니다.",
+    },
+  ],
+  related: ["/youtube-24-live/", "/youtube-live-streaming/", "/pricing/"],
+  indexable: true,
+  inHeader: false,
+};
+
 /** Order matters: it is the sitemap's order and the footer's order. */
 export const PUBLIC_PAGES: PublicPage[] = [
   HOME,
   YOUTUBE_24,
   PLAYLIST,
   LIVE_STREAMING,
+  MUSIC_LIVE,
+  SCHEDULED_LIVE,
+  OBS_ALTERNATIVE,
   PRICING,
 ];
 
@@ -476,6 +671,9 @@ export const PATH_LABELS: Record<string, string> = {
   "/youtube-24-live/": "유튜브 24시간 라이브",
   "/playlist-live/": "플레이리스트 송출",
   "/youtube-live-streaming/": "라이브 스트리밍",
+  "/music-live/": "음악·수면 채널",
+  "/scheduled-live/": "예약 송출",
+  "/obs-alternative/": "OBS 없이 라이브",
   "/pricing/": "요금제",
   "/terms/": "이용약관",
   "/privacy/": "개인정보처리방침",

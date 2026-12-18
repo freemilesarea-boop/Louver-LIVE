@@ -40,7 +40,7 @@ function NavLinks({ active }: { active: string }) {
       aria-label="서비스 안내"
       className="flex flex-wrap items-center gap-x-1 gap-y-1"
     >
-      {PUBLIC_PAGES.filter((p) => p.path !== "/").map((p) => (
+      {PUBLIC_PAGES.filter((p) => p.path !== "/" && p.inHeader !== false).map((p) => (
         <a
           key={p.path}
           href={p.path}

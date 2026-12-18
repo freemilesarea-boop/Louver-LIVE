@@ -542,3 +542,55 @@ describe("where the app sends each URL", () => {
     expect(document.querySelector('link[rel="canonical"]')).not.toBeNull();
   });
 });
+
+/* ------------------------------------------------- search consoles and GEO */
+
+describe("what the search consoles and answer engines read", async () => {
+  const head = await import("./head");
+  const content = await import("./content");
+
+  it("writes a verification tag only for a code that has been filled in", () => {
+    const home = head.headFor(head.headInputFor(content.PUBLIC_PAGES[0]!));
+    for (const [name, code] of [
+      ["google-site-verification", content.SITE_VERIFICATION.google],
+      ["naver-site-verification", content.SITE_VERIFICATION.naver],
+    ] as const) {
+      expect(home.includes(`name="${name}"`)).toBe(code !== "");
+      if (code) expect(home).toContain(`content="${code}"`);
+    }
+  });
+
+  it("names a share image of the size it says", () => {
+    const html = head.headFor(head.headInputFor(content.PUBLIC_PAGES[1]!));
+    expect(html).toContain(`content="${content.SITE_ORIGIN}${content.OG_IMAGE.path}"`);
+    expect(html).toContain('name="twitter:card" content="summary_large_image"');
+  });
+
+  it("gives every named crawler the same private paths as everyone else", () => {
+    const robots = head.robotsTxt();
+    const groups = robots.split("\n\n").filter((g) => g.startsWith("User-agent"));
+    expect(groups.length).toBe(2);
+    for (const g of groups) {
+      for (const p of content.PRIVATE_PATHS) expect(g).toContain(`Disallow: ${p}`);
+    }
+    for (const bot of head.NAMED_CRAWLERS) expect(robots).toContain(`User-agent: ${bot}\n`);
+  });
+
+  it("lists in llms.txt and rss.xml every URL the sitemap lists", () => {
+    const llms = head.llmsTxt();
+    const rss = head.rssXml();
+    for (const path of content.sitemapPaths()) {
+      expect(llms).toContain(`(${content.canonicalFor(path)})`);
+    }
+    for (const page of content.PUBLIC_PAGES.filter((p) => p.indexable)) {
+      expect(rss).toContain(`<link>${content.canonicalFor(page.path)}</link>`);
+    }
+  });
+
+  it("puts every question from the pages into llms-full.txt", () => {
+    const full = head.llmsFullTxt();
+    for (const page of content.PUBLIC_PAGES) {
+      for (const f of page.faq) expect(full).toContain(f.q);
+    }
+  });
+});

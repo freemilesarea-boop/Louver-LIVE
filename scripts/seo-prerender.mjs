@@ -124,5 +124,8 @@ for (const page of pages) {
 
 await writeFile(join(DIST, 'robots.txt'), mod.robotsTxt(), 'utf8')
 await writeFile(join(DIST, 'sitemap.xml'), mod.sitemapXml(), 'utf8')
-console.log(`  robots.txt and sitemap.xml  → ${mod.SITE_ORIGIN}`)
+await writeFile(join(DIST, 'rss.xml'), mod.rssXml(), 'utf8')
+await writeFile(join(DIST, 'llms.txt'), mod.llmsTxt(), 'utf8')
+await writeFile(join(DIST, 'llms-full.txt'), mod.llmsFullTxt(), 'utf8')
+console.log(`  robots.txt, sitemap.xml, rss.xml, llms.txt, llms-full.txt → ${mod.SITE_ORIGIN}`)
 console.log(`seo-prerender: ${pages.length} page(s) written`)
