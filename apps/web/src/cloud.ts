@@ -36,6 +36,24 @@ export interface Me {
   /** What this person is called. `null` on accounts made before signup asked
    * for a name — every reader falls back to the email. */
   name?: string | null;
+  /** Mobile number, digits only. `null` until the member enters one. */
+  phone?: string | null;
+  /** True while the account has no name or no phone: the app asks first. */
+  needs_contact?: boolean;
+}
+
+/** `01012345678` → `010-1234-5678`, for showing; the server stores digits. */
+export function formatPhone(digits: string | null | undefined): string {
+  const d = (digits ?? "").replace(/\D/g, "");
+  if (d.length === 11) return `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7)}`;
+  if (d.length === 10) return `${d.slice(0, 3)}-${d.slice(3, 6)}-${d.slice(6)}`;
+  return d;
+}
+
+/** The same rule as the server's `clean_phone`: 10–11 digits starting 01. */
+export function isMobileNumber(raw: string): boolean {
+  const d = raw.replace(/\D/g, "");
+  return d.length >= 10 && d.length <= 11 && d.startsWith("01");
 }
 
 /** What to call this person in the interface, with a fallback that always works. */

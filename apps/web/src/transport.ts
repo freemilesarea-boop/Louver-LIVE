@@ -39,10 +39,23 @@ export interface Transport {
   readonly kind: "web" | "desktop";
 
   /** Make an account. `name` is required by the server, which validates it again. */
-  register(name: string, email: string, password: string): Promise<Me>;
+  register(
+    name: string,
+    email: string,
+    password: string,
+    phone: string,
+  ): Promise<Me>;
   login(email: string, password: string): Promise<Me>;
   logout(): Promise<void>;
   me(): Promise<Me>;
+  /** Phone number, and a name for an account that has none yet. */
+  setContact(phone: string, name?: string): Promise<Me>;
+  changePassword(current: string, next: string): Promise<void>;
+  /** "아이디 찾기": the masked addresses a name and phone belong to. */
+  findId(name: string, phone: string): Promise<{ emails: string[] }>;
+  /** "비밀번호 찾기": mail a reset link. Same answer for any address. */
+  requestPasswordReset(email: string): Promise<void>;
+  confirmPasswordReset(token: string, password: string): Promise<void>;
   subscription(): Promise<Subscription>;
   /** The plans on offer. Prices and limits come from here, never from the UI. */
   plans(): Promise<Plan[]>;
@@ -214,13 +227,48 @@ export class WebTransport implements Transport {
     return (text ? JSON.parse(text) : undefined) as T;
   }
 
-  register(name: string, email: string, password: string) {
+  register(name: string, email: string, password: string, phone: string) {
     // No password confirmation: the two boxes matching is the form's business,
     // and sending the password twice would only put another copy of it on the
     // wire.
     return this.json<Me>("/api/auth/register", {
       method: "POST",
-      body: JSON.stringify({ name, email, password }),
+      body: JSON.stringify({ name, email, password, phone }),
+    });
+  }
+
+  setContact(phone: string, name?: string) {
+    return this.json<Me>("/api/me/contact", {
+      method: "POST",
+      body: JSON.stringify(name ? { phone, name } : { phone }),
+    });
+  }
+
+  async changePassword(current: string, next: string) {
+    await this.json<void>("/api/me/password", {
+      method: "POST",
+      body: JSON.stringify({ current_password: current, new_password: next }),
+    });
+  }
+
+  findId(name: string, phone: string) {
+    return this.json<{ emails: string[] }>("/api/auth/find-id", {
+      method: "POST",
+      body: JSON.stringify({ name, phone }),
+    });
+  }
+
+  async requestPasswordReset(email: string) {
+    await this.json<void>("/api/auth/password-reset", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    });
+  }
+
+  async confirmPasswordReset(token: string, password: string) {
+    await this.json<void>("/api/auth/password-reset/confirm", {
+      method: "POST",
+      body: JSON.stringify({ token, password }),
     });
   }
 

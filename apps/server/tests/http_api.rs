@@ -174,7 +174,7 @@ async fn account(s: &Server, email: &str) -> String {
         Some(serde_json::json!({
             "name": "테스트 사용자",
             "email": email,
-            "password": "correct-horse-battery",
+            "password": "correct-horse-battery", "phone": "01012345678",
         })),
     )
     .await;
@@ -511,7 +511,7 @@ async fn an_account_cannot_be_registered_twice_or_with_a_weak_password() {
         Some(serde_json::json!({
             "name": "중복",
             "email": "DUP@example.com",
-            "password": "correct-horse-battery",
+            "password": "correct-horse-battery", "phone": "01012345678",
         })),
     )
     .await;
@@ -522,7 +522,7 @@ async fn an_account_cannot_be_registered_twice_or_with_a_weak_password() {
         Method::POST,
         "/api/auth/register",
         None,
-        Some(serde_json::json!({ "name": "약함", "email": "weak@example.com", "password": "short" })),
+        Some(serde_json::json!({ "name": "약함", "email": "weak@example.com", "password": "short", "phone": "01012345678" })),
     )
     .await;
     assert_eq!(weak.status, StatusCode::BAD_REQUEST);
@@ -771,7 +771,7 @@ fn signup(over: serde_json::Value) -> serde_json::Value {
     let mut body = serde_json::json!({
         "name": "홍길동",
         "email": "new@example.com",
-        "password": "correct-horse-battery",
+        "password": "correct-horse-battery", "phone": "01012345678",
     });
     for (k, v) in over.as_object().expect("an object").clone() {
         body[k] = v;
@@ -936,7 +936,7 @@ async fn an_account_made_before_signup_asked_for_a_name_still_signs_in() {
         Method::POST,
         "/api/auth/login",
         None,
-        Some(serde_json::json!({ "email": "owner@example.com", "password": "correct-horse-battery" })),
+        Some(serde_json::json!({ "email": "owner@example.com", "password": "correct-horse-battery", "phone": "01012345678" })),
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "a legacy account must still sign in: {}", r.body);
@@ -1340,7 +1340,7 @@ async fn the_operators_business_account_survives_and_keeps_its_three_streams() {
         None,
         Some(serde_json::json!({
             "email": "freemilesarea@example.com",
-            "password": "correct-horse-battery",
+            "password": "correct-horse-battery", "phone": "01012345678",
         })),
     )
     .await;
@@ -2169,4 +2169,176 @@ async fn a_broadcast_cannot_be_saved_with_an_internal_cctv_url() {
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
     assert!(s.app.db.broadcast(&id).unwrap().cctv_url.is_none(), "nothing may be stored");
+}
+
+// --- contact, password change and recovery ----------------------------------
+
+#[tokio::test]
+async fn an_account_without_a_phone_is_asked_for_one_and_can_set_it() {
+    let s = server();
+    let t = account(&s, "contact@example.com").await;
+    let me = get(&s, "/api/me", &t).await.json();
+    assert_eq!(me["phone"], "01012345678");
+    assert_eq!(me["needs_contact"], false);
+
+    // An account from before signup asked: no name, no phone.
+    let old = s.app.db.create_user("old@example.com", "x", "none").unwrap();
+    let (tok, hash) = louver_cloud::credentials::new_token().unwrap();
+    s.app.db.create_auth_session(&old.id, &hash, 1).unwrap();
+    assert_eq!(get(&s, "/api/me", &tok).await.json()["needs_contact"], true);
+
+    let no_name =
+        post(&s, "/api/me/contact", &tok, Some(serde_json::json!({ "phone": "010-2222-3333" }))).await;
+    assert_eq!(no_name.status, StatusCode::BAD_REQUEST, "{}", no_name.body);
+    let bad =
+        post(&s, "/api/me/contact", &tok, Some(serde_json::json!({ "name": "옛회원", "phone": "123" })))
+            .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    let ok = post(
+        &s,
+        "/api/me/contact",
+        &tok,
+        Some(serde_json::json!({ "name": "옛회원", "phone": "010-2222-3333" })),
+    )
+    .await;
+    assert_eq!(ok.status, StatusCode::OK, "{}", ok.body);
+    assert_eq!(ok.json()["phone"], "01022223333");
+    assert_eq!(ok.json()["needs_contact"], false);
+}
+
+#[tokio::test]
+async fn find_id_answers_with_masked_addresses_only() {
+    let s = server();
+    account(&s, "findme@example.com").await;
+    let name =
+        s.app.db.user(&s.app.db.active_user_for_email("findme@example.com").unwrap().unwrap().0).unwrap();
+    let r = send(
+        &s,
+        Method::POST,
+        "/api/auth/find-id",
+        None,
+        Some(serde_json::json!({ "name": name.name.unwrap(), "phone": "010-1234-5678" })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["emails"], serde_json::json!(["fin***@example.com"]));
+    assert!(!r.body.contains("findme@"));
+
+    let none = send(
+        &s,
+        Method::POST,
+        "/api/auth/find-id",
+        None,
+        Some(serde_json::json!({ "name": "없는사람", "phone": "01012345678" })),
+    )
+    .await;
+    assert_eq!(none.json()["emails"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn changing_the_password_needs_the_old_one_and_signs_out_other_sessions() {
+    let s = server();
+    let t = account(&s, "pw@example.com").await;
+    let login = |pw: &'static str| {
+        send(
+            &s,
+            Method::POST,
+            "/api/auth/login",
+            None,
+            Some(serde_json::json!({ "email": "pw@example.com", "password": pw })),
+        )
+    };
+    let other = login("correct-horse-battery").await;
+    assert_eq!(other.status, StatusCode::OK);
+    let other_token =
+        other.set_cookie.unwrap().split(';').next().unwrap().split_once('=').unwrap().1.to_string();
+
+    let wrong = post(
+        &s,
+        "/api/me/password",
+        &t,
+        Some(serde_json::json!({ "current_password": "nope-nope-nope", "new_password": "a-brand-new-pass" })),
+    )
+    .await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+    let ok = post(
+        &s,
+        "/api/me/password",
+        &t,
+        Some(serde_json::json!({ "current_password": "correct-horse-battery", "new_password": "a-brand-new-pass" })),
+    )
+    .await;
+    assert_eq!(ok.status, StatusCode::NO_CONTENT, "{}", ok.body);
+
+    assert_eq!(get(&s, "/api/me", &t).await.status, StatusCode::OK, "the changing session stays");
+    assert_eq!(get(&s, "/api/me", &other_token).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(login("correct-horse-battery").await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(login("a-brand-new-pass").await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_reset_link_works_once_and_signs_everyone_out() {
+    let s = server();
+    let t = account(&s, "reset@example.com").await;
+    let (uid, _) = s.app.db.active_user_for_email("reset@example.com").unwrap().unwrap();
+    let (token, hash) = louver_cloud::credentials::new_token().unwrap();
+    s.app.db.create_password_reset(&uid, &hash, 30).unwrap();
+
+    let confirm = |pw: &'static str| {
+        send(
+            &s,
+            Method::POST,
+            "/api/auth/password-reset/confirm",
+            None,
+            Some(serde_json::json!({ "token": token.clone(), "password": pw })),
+        )
+    };
+    // Too short: refused, and the link is not spent.
+    assert_eq!(confirm("short").await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(confirm("reset-new-password").await.status, StatusCode::NO_CONTENT);
+    assert_eq!(confirm("another-new-password").await.status, StatusCode::BAD_REQUEST, "used twice");
+    assert_eq!(get(&s, "/api/me", &t).await.status, StatusCode::UNAUTHORIZED);
+    let login = send(
+        &s,
+        Method::POST,
+        "/api/auth/login",
+        None,
+        Some(serde_json::json!({ "email": "reset@example.com", "password": "reset-new-password" })),
+    )
+    .await;
+    assert_eq!(login.status, StatusCode::OK);
+
+    // A newer link replaces an older one.
+    let (old, old_hash) = louver_cloud::credentials::new_token().unwrap();
+    s.app.db.create_password_reset(&uid, &old_hash, 30).unwrap();
+    let (_new, new_hash) = louver_cloud::credentials::new_token().unwrap();
+    s.app.db.create_password_reset(&uid, &new_hash, 30).unwrap();
+    let r = send(
+        &s,
+        Method::POST,
+        "/api/auth/password-reset/confirm",
+        None,
+        Some(serde_json::json!({ "token": old, "password": "whatever-long-pass" })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn without_a_mail_account_the_reset_route_says_so() {
+    if std::env::var("LOUVER_SMTP_USER").is_ok() {
+        return;
+    }
+    let s = server();
+    account(&s, "nomail@example.com").await;
+    let r = send(
+        &s,
+        Method::POST,
+        "/api/auth/password-reset",
+        None,
+        Some(serde_json::json!({ "email": "nomail@example.com" })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.body.contains("메일 발송"), "{}", r.body);
 }

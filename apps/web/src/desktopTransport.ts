@@ -71,6 +71,26 @@ export class DesktopTransport implements Transport {
     /* nothing to end: the desktop app is the session */
   }
 
+  async setContact(): Promise<Me> {
+    throw ONLY_ON_THE_WEB("연락처 등록");
+  }
+
+  async changePassword(): Promise<void> {
+    throw ONLY_ON_THE_WEB("비밀번호 변경");
+  }
+
+  async findId(): Promise<{ emails: string[] }> {
+    throw ONLY_ON_THE_WEB("아이디 찾기");
+  }
+
+  async requestPasswordReset(): Promise<void> {
+    throw ONLY_ON_THE_WEB("비밀번호 찾기");
+  }
+
+  async confirmPasswordReset(): Promise<void> {
+    throw ONLY_ON_THE_WEB("비밀번호 재설정");
+  }
+
   async me(): Promise<Me> {
     return { id: "local", email: "", plan_id: "desktop", name: null };
   }

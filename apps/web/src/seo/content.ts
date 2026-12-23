@@ -689,6 +689,7 @@ export const PATH_LABELS: Record<string, string> = {
 export const PRIVATE_PATHS = [
   "/admin",
   "/billing/complete",
+  "/reset-password",
   "/api/",
 ] as const;
 

@@ -145,7 +145,7 @@ async fn account(s: &Server, email: &str) -> String {
         Method::POST,
         "/api/auth/register",
         None,
-        Some(serde_json::json!({ "name": "사용자", "email": email, "password": "correct-horse-battery" })),
+        Some(serde_json::json!({ "name": "사용자", "email": email, "password": "correct-horse-battery", "phone": "01012345678" })),
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "register: {}", r.body);

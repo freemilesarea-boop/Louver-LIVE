@@ -15,6 +15,7 @@ import { BroadcastForm } from "./BroadcastForm";
 import { DeploymentBanner, ServerStatus } from "./ServerStatus";
 import { Destinations } from "./Destinations";
 import { SignIn } from "./SignIn";
+import { AccountPanel, ContactGate, ResetPasswordPage } from "./Account";
 import { Pricing } from "./Pricing";
 import { CameraGallery } from "./CameraGallery";
 import { BillingComplete, BillingPanel, isBillingComplete } from "./Billing";
@@ -223,6 +224,11 @@ function fake(over: Partial<Transport> = {}): Transport {
     login: vi.fn(),
     logout: vi.fn(),
     me: vi.fn(),
+    setContact: vi.fn(),
+    changePassword: vi.fn(),
+    findId: vi.fn(),
+    requestPasswordReset: vi.fn(),
+    confirmPasswordReset: vi.fn(),
     // Resolves, like the real one: the broadcast form reads it to decide
     // whether to offer the CCTV source, and a bare `vi.fn()` hands it
     // `undefined` where a promise belongs.
@@ -545,13 +551,11 @@ describe("the media library", () => {
 
   it("reports an upload that the plan refuses", async () => {
     const t = fake({
-      uploadMedia: vi
-        .fn()
-        .mockRejectedValue(
-          // Exactly what the server sends for this refusal, so the test breaks
-          // if the wording there changes.
-          new Error("파일이 너무 큽니다 (4.0GB / 한 파일 최대 2.0GB)."),
-        ),
+      uploadMedia: vi.fn().mockRejectedValue(
+        // Exactly what the server sends for this refusal, so the test breaks
+        // if the wording there changes.
+        new Error("파일이 너무 큽니다 (4.0GB / 한 파일 최대 2.0GB)."),
+      ),
     });
 
     show(<MediaLibrary />, t);
@@ -862,7 +866,9 @@ describe("making a broadcast", () => {
 
     const source = await screen.findByLabelText("영상 소스");
     await waitFor(() =>
-      expect(within(source).getByRole("option", { name: /CCTV/ })).toBeEnabled(),
+      expect(
+        within(source).getByRole("option", { name: /CCTV/ }),
+      ).toBeEnabled(),
     );
     expect(screen.queryByTestId("cctv-upsell")).not.toBeInTheDocument();
   });
@@ -907,8 +913,12 @@ describe("making a broadcast", () => {
 
     // Grouped by region, and the first region is chosen for the reader.
     expect(screen.getByLabelText("CCTV 지역")).toHaveValue("GB");
-    expect(within(cameras).getByRole("option", { name: /A40 Westway/ })).toBeInTheDocument();
-    expect(within(cameras).queryByRole("option", { name: /경부선/ })).not.toBeInTheDocument();
+    expect(
+      within(cameras).getByRole("option", { name: /A40 Westway/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(cameras).queryByRole("option", { name: /경부선/ }),
+    ).not.toBeInTheDocument();
 
     await userEvent.selectOptions(screen.getByLabelText("CCTV 지역"), "KR");
     await userEvent.selectOptions(
@@ -983,13 +993,21 @@ describe("making a broadcast", () => {
     expect(providers).toHaveValue("DelDOT (Delaware)");
 
     const cameras = screen.getByLabelText("CCTV 카메라");
-    expect(within(cameras).getByRole("option", { name: /Christiana/ })).toBeInTheDocument();
-    expect(within(cameras).queryByRole("option", { name: /PARHAM/ })).not.toBeInTheDocument();
+    expect(
+      within(cameras).getByRole("option", { name: /Christiana/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(cameras).queryByRole("option", { name: /PARHAM/ }),
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId("cctv-count")).toHaveTextContent("1대");
 
     await userEvent.selectOptions(providers, "VDOT (Virginia)");
-    expect(within(cameras).getByRole("option", { name: /PARHAM/ })).toBeInTheDocument();
-    expect(within(cameras).queryByRole("option", { name: /Christiana/ })).not.toBeInTheDocument();
+    expect(
+      within(cameras).getByRole("option", { name: /PARHAM/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(cameras).queryByRole("option", { name: /Christiana/ }),
+    ).not.toBeInTheDocument();
     expect(screen.getByTestId("cctv-count")).toHaveTextContent("2대");
   });
 
@@ -1014,8 +1032,12 @@ describe("making a broadcast", () => {
     await userEvent.type(search, "parham");
     const cameras = screen.getByLabelText("CCTV 카메라");
     // Case does not matter: nobody types a road name in the data's own case.
-    expect(within(cameras).getByRole("option", { name: /PARHAM/ })).toBeInTheDocument();
-    expect(within(cameras).queryByRole("option", { name: /PATRICK HENRY/ })).not.toBeInTheDocument();
+    expect(
+      within(cameras).getByRole("option", { name: /PARHAM/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(cameras).queryByRole("option", { name: /PATRICK HENRY/ }),
+    ).not.toBeInTheDocument();
 
     await userEvent.selectOptions(cameras, "https://93.184.216.34/va/1.m3u8");
     expect(screen.getByLabelText("CCTV 주소")).toHaveValue(
@@ -1063,9 +1085,9 @@ describe("making a broadcast", () => {
       await screen.findByLabelText("영상 소스"),
       "traffic_cctv",
     );
-    expect(
-      await screen.findByTestId("cctv-no-catalogue"),
-    ).toHaveTextContent("주소를 직접 입력");
+    expect(await screen.findByTestId("cctv-no-catalogue")).toHaveTextContent(
+      "주소를 직접 입력",
+    );
     expect(screen.queryByLabelText("CCTV 카메라")).not.toBeInTheDocument();
   });
 
@@ -1081,7 +1103,9 @@ describe("making a broadcast", () => {
     );
 
     // The playlist is still what supplies the sound, so it is still required.
-    await userEvent.click(await screen.findByRole("button", { name: "+ one.mp4" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "+ one.mp4" }),
+    );
     await userEvent.selectOptions(
       screen.getByLabelText("영상 소스"),
       "traffic_cctv",
@@ -1094,14 +1118,20 @@ describe("making a broadcast", () => {
     // unreadable one does not fail at save time, it fails on air.
     await userEvent.click(screen.getByRole("button", { name: "연결 테스트" }));
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^방송 만들기$/ })).toBeEnabled(),
+      expect(
+        screen.getByRole("button", { name: /^방송 만들기$/ }),
+      ).toBeEnabled(),
     );
-    await userEvent.click(screen.getByRole("button", { name: /^방송 만들기$/ }));
+    await userEvent.click(
+      screen.getByRole("button", { name: /^방송 만들기$/ }),
+    );
 
     await waitFor(() => expect(created).toHaveBeenCalled());
     const sent = created.mock.calls[0]?.[0];
     expect(sent.cctv_url).toBe("https://cam.example/live/a.m3u8");
-    expect(sent.items.map((i: { media_id: string }) => i.media_id)).toEqual(["m1"]);
+    expect(sent.items.map((i: { media_id: string }) => i.media_id)).toEqual([
+      "m1",
+    ]);
   });
 
   it("will not save a CCTV address the server has not opened", async () => {
@@ -1112,7 +1142,9 @@ describe("making a broadcast", () => {
       <BroadcastForm onDone={() => undefined} onCancel={() => undefined} />,
       withCamera({ createBroadcast: created }),
     );
-    await userEvent.click(await screen.findByRole("button", { name: "+ one.mp4" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "+ one.mp4" }),
+    );
     await userEvent.selectOptions(
       screen.getByLabelText("영상 소스"),
       "traffic_cctv",
@@ -1143,17 +1175,29 @@ describe("making a broadcast", () => {
       <BroadcastForm onDone={() => undefined} onCancel={() => undefined} />,
       withCamera({ createBroadcast: created, testCctv }),
     );
-    await userEvent.click(await screen.findByRole("button", { name: "+ one.mp4" }));
-    await userEvent.selectOptions(screen.getByLabelText("영상 소스"), "traffic_cctv");
-    await userEvent.type(screen.getByLabelText("CCTV 주소"), "https://cam.example/x");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "+ one.mp4" }),
+    );
+    await userEvent.selectOptions(
+      screen.getByLabelText("영상 소스"),
+      "traffic_cctv",
+    );
+    await userEvent.type(
+      screen.getByLabelText("CCTV 주소"),
+      "https://cam.example/x",
+    );
     await userEvent.click(screen.getByRole("button", { name: "연결 테스트" }));
 
     await waitFor(() =>
       expect(
-        screen.getByText("이 주소로는 송출할 수 없습니다. 위의 실패 이유를 확인해 주세요."),
+        screen.getByText(
+          "이 주소로는 송출할 수 없습니다. 위의 실패 이유를 확인해 주세요.",
+        ),
       ).toBeInTheDocument(),
     );
-    expect(screen.getByRole("button", { name: /^방송 만들기$/ })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: /^방송 만들기$/ }),
+    ).toBeDisabled();
     expect(created).not.toHaveBeenCalled();
   });
 
@@ -1168,20 +1212,31 @@ describe("making a broadcast", () => {
         testCctv: vi.fn().mockResolvedValue(WORKING_CAM),
       }),
     );
-    await userEvent.click(await screen.findByRole("button", { name: "+ one.mp4" }));
-    await userEvent.selectOptions(screen.getByLabelText("영상 소스"), "traffic_cctv");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "+ one.mp4" }),
+    );
+    await userEvent.selectOptions(
+      screen.getByLabelText("영상 소스"),
+      "traffic_cctv",
+    );
     const field = screen.getByLabelText("CCTV 주소");
     await userEvent.type(field, "https://cam.example/good.m3u8");
     await userEvent.click(screen.getByRole("button", { name: "연결 테스트" }));
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^방송 만들기$/ })).toBeEnabled(),
+      expect(
+        screen.getByRole("button", { name: /^방송 만들기$/ }),
+      ).toBeEnabled(),
     );
 
     // One more character, and the result no longer describes this address.
     await userEvent.type(field, "x");
-    expect(screen.getByRole("button", { name: /^방송 만들기$/ })).toBeDisabled();
     expect(
-      screen.getByText("주소가 바뀌었습니다. 연결 테스트를 다시 실행해 주세요."),
+      screen.getByRole("button", { name: /^방송 만들기$/ }),
+    ).toBeDisabled();
+    expect(
+      screen.getByText(
+        "주소가 바뀌었습니다. 연결 테스트를 다시 실행해 주세요.",
+      ),
     ).toBeInTheDocument();
   });
 
@@ -1196,7 +1251,9 @@ describe("making a broadcast", () => {
     );
     // The field already explains what an acceptable address looks like; what
     // was missing is that a watch-page link is not one of them.
-    expect(screen.getByText(/시청 페이지 링크는 사용할 수/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/시청 페이지 링크는 사용할 수/),
+    ).toBeInTheDocument();
     expect(screen.getByText(/YouTube·Twitch·치지직/)).toBeInTheDocument();
   });
 
@@ -1208,8 +1265,12 @@ describe("making a broadcast", () => {
       <BroadcastForm onDone={() => undefined} onCancel={() => undefined} />,
       withVideos({ createBroadcast: created }),
     );
-    await userEvent.click(await screen.findByRole("button", { name: "+ one.mp4" }));
-    await userEvent.click(screen.getByRole("button", { name: /^방송 만들기$/ }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "+ one.mp4" }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: /^방송 만들기$/ }),
+    );
     await waitFor(() => expect(created).toHaveBeenCalled());
     expect(created.mock.calls[0]?.[0].cctv_url).toBe("");
   });
@@ -1256,7 +1317,10 @@ describe("making a broadcast", () => {
       await screen.findByLabelText("영상 소스"),
       "traffic_cctv",
     );
-    await userEvent.type(screen.getByLabelText("CCTV 주소"), "http://127.0.0.1/a.m3u8");
+    await userEvent.type(
+      screen.getByLabelText("CCTV 주소"),
+      "http://127.0.0.1/a.m3u8",
+    );
     await userEvent.click(screen.getByRole("button", { name: "연결 테스트" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("루프백");
@@ -1336,9 +1400,7 @@ describe("making a broadcast", () => {
     // The card says what the sender actually does, which is the whole of what
     // there is to say about it.
     expect(await screen.findByText(/서버가 정합니다/)).toBeInTheDocument();
-    expect(
-      screen.getByText(/다시 인코딩하지 않고 그대로/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/다시 인코딩하지 않고 그대로/)).toBeInTheDocument();
 
     // These four were stored and validated and never read by anything, and a
     // form that collects them is a promise the encoder does not keep. There is
@@ -1798,13 +1860,17 @@ describe("signing up", () => {
   /** Fill in a valid signup, leaving whichever field a test wants to break. */
   async function fillIn(
     over: Partial<
-      Record<"name" | "email" | "password" | "confirmation", string>
+      Record<"name" | "email" | "phone" | "password" | "confirmation", string>
     > = {},
   ) {
     await userEvent.type(screen.getByLabelText("이름"), over.name ?? "홍길동");
     await userEvent.type(
       screen.getByLabelText("이메일"),
       over.email ?? "new@example.com",
+    );
+    await userEvent.type(
+      screen.getByLabelText("휴대폰 번호"),
+      over.phone ?? "010-1234-5678",
     );
     await userEvent.type(
       screen.getByLabelText("비밀번호"),
@@ -1877,7 +1943,7 @@ describe("signing up", () => {
     ).toHaveAttribute("href", "/privacy");
   });
 
-  it("sends the name, the email and one password", async () => {
+  it("sends the name, the email, one password and the phone", async () => {
     const register = vi.fn().mockResolvedValue({
       id: "u1",
       email: "new@example.com",
@@ -1900,8 +1966,9 @@ describe("signing up", () => {
       "홍길동",
       "new@example.com",
       "correct-horse-battery",
+      "010-1234-5678",
     );
-    expect(register.mock.calls[0]).toHaveLength(3);
+    expect(register.mock.calls[0]).toHaveLength(4);
     await waitFor(() => expect(onSignedIn).toHaveBeenCalled());
   });
 
@@ -1931,6 +1998,7 @@ describe("signing up", () => {
         "비밀번호는 10자 이상이어야 합니다.",
       ],
       [{ email: "not-an-email" }, true, "올바른 이메일 주소를 입력해주세요."],
+      [{ phone: "1234" }, true, "휴대폰 번호를 확인해주세요."],
       [{}, false, "이용약관 및 개인정보처리방침에 동의해주세요."],
     ];
 
@@ -2072,21 +2140,26 @@ describe("the documents signup links to", () => {
   it("shows the full terms, with its effective date", () => {
     render(<LegalPage which="terms" />);
     expect(screen.getByText(/시행일:/)).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "제7조 (해지와 환불)" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "제7조 (해지와 환불)" }),
+    ).toBeInTheDocument();
     // No operator detail is invented: only the fields that are filled in print.
     expect(screen.queryByText("null")).toBeNull();
   });
 
   it("tells the truth about what is stored", () => {
     render(<LegalPage which="privacy" />);
-    expect(screen.getByText(/복원할 수 없는 해시 값으로만 저장/)).toBeInTheDocument();
-    expect(screen.getByText(/스트림 키\(암호화하여 저장\)/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/복원할 수 없는 해시 값으로만 저장/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/스트림 키\(암호화하여 저장\)/),
+    ).toBeInTheDocument();
     expect(screen.getAllByText(/youtube\.force-ssl/).length).toBeGreaterThan(0);
     // YouTube API policy III.A.2i: a contact a reviewer can actually use.
-    expect(screen.getByRole("link", { name: "louverabe@gmail.com" })).toHaveAttribute(
-      "href",
-      "mailto:louverabe@gmail.com",
-    );
+    expect(
+      screen.getByRole("link", { name: "louverabe@gmail.com" }),
+    ).toHaveAttribute("href", "mailto:louverabe@gmail.com");
   });
 });
 
@@ -2112,9 +2185,15 @@ describe("the price list", () => {
     expect(screen.getByText("동시 송출 2개")).toBeInTheDocument();
     expect(screen.getByText("동시 송출 3개")).toBeInTheDocument();
     // Storage too: per account, and per file, as the server enforces them.
-    expect(screen.getByText("저장공간 15GB · 파일당 최대 10GB")).toBeInTheDocument();
-    expect(screen.getByText("저장공간 30GB · 파일당 최대 15GB")).toBeInTheDocument();
-    expect(screen.getByText("저장공간 60GB · 파일당 최대 20GB")).toBeInTheDocument();
+    expect(
+      screen.getByText("저장공간 15GB · 파일당 최대 10GB"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("저장공간 30GB · 파일당 최대 15GB"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("저장공간 60GB · 파일당 최대 20GB"),
+    ).toBeInTheDocument();
 
     expect(screen.getByText("개인 크리에이터 / 테스트")).toBeInTheDocument();
     expect(screen.getByText("여러 채널 운영자")).toBeInTheDocument();
@@ -2344,7 +2423,9 @@ describe("the enterprise card", () => {
       "₩114,000 / 월",
     );
     await userEvent.type(screen.getByLabelText("휴대폰 번호"), "01012345678");
-    await userEvent.click(screen.getByRole("button", { name: "정기결제 시작" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "정기결제 시작" }),
+    );
 
     await waitFor(() =>
       expect(t.startEnterpriseCheckout).toHaveBeenCalledWith(6, "01012345678"),
@@ -2741,9 +2822,9 @@ describe("the subscription panel", () => {
     show(
       <BillingPanel />,
       fake({
-        billingStatus: vi.fn().mockResolvedValue(
-          paidBilling({ current_period_end: "2099-12-31" }),
-        ),
+        billingStatus: vi
+          .fn()
+          .mockResolvedValue(paidBilling({ current_period_end: "2099-12-31" })),
       }),
     );
     expect(await screen.findByText("Pro")).toBeInTheDocument();
@@ -2862,7 +2943,9 @@ describe("browsing the cameras", () => {
 
     // Found by what it says rather than by position, so the assertion is
     // about the Delaware camera and not about whatever sorted first.
-    const card = cards.find((c) => c.textContent?.includes("I-95 at Christiana"));
+    const card = cards.find((c) =>
+      c.textContent?.includes("I-95 at Christiana"),
+    );
     if (!card) throw new Error("Delaware 카드가 없습니다");
     // The picture is the server's last captured frame, fetched by the tag
     // itself — the session is a cookie, so nothing here carries a token.
@@ -2903,7 +2986,9 @@ describe("browsing the cameras", () => {
   it("says so rather than showing a broken image when there is no frame", async () => {
     show(<CameraGallery />, onBusiness());
     const cards = await screen.findAllByTestId("camera-card");
-    const card = cards.find((c) => c.textContent?.includes("I-95 at Christiana"));
+    const card = cards.find((c) =>
+      c.textContent?.includes("I-95 at Christiana"),
+    );
     if (!card) throw new Error("Delaware 카드가 없습니다");
     // jsdom does not load images, so the failure is fired the way a 404 would.
     within(card).getByRole("img").dispatchEvent(new Event("error"));
@@ -2922,7 +3007,9 @@ describe("browsing the cameras", () => {
     );
 
     // Opened on the CCTV source, with the address already in the field.
-    expect(await screen.findByLabelText("영상 소스")).toHaveValue("traffic_cctv");
+    expect(await screen.findByLabelText("영상 소스")).toHaveValue(
+      "traffic_cctv",
+    );
     expect(screen.getByLabelText("CCTV 주소")).toHaveValue(
       "https://93.184.216.34/va/1.m3u8",
     );
@@ -2935,5 +3022,176 @@ describe("browsing the cameras", () => {
     expect(
       screen.getByText("저장하기 전에 연결 테스트를 실행해 주세요."),
     ).toBeInTheDocument();
+  });
+});
+
+describe("finding an account and changing the password", () => {
+  it("finds the masked address from a name and a phone number", async () => {
+    const findId = vi
+      .fn()
+      .mockResolvedValue({ emails: ["lou******@gmail.com"] });
+    show(<SignIn onSignedIn={() => undefined} />, fake({ findId }));
+    await userEvent.click(screen.getByRole("button", { name: "아이디 찾기" }));
+    await userEvent.type(screen.getByLabelText("이름"), "홍길동");
+    await userEvent.type(screen.getByLabelText("휴대폰 번호"), "010-1234-5678");
+    await userEvent.click(screen.getByRole("button", { name: "아이디 찾기" }));
+    await waitFor(() =>
+      expect(findId).toHaveBeenCalledWith("홍길동", "010-1234-5678"),
+    );
+    expect(await screen.findByText("lou******@gmail.com")).toBeInTheDocument();
+  });
+
+  it("asks for a reset link and says the same thing whoever asked", async () => {
+    const requestPasswordReset = vi.fn().mockResolvedValue(undefined);
+    show(
+      <SignIn onSignedIn={() => undefined} />,
+      fake({ requestPasswordReset }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "비밀번호 찾기" }),
+    );
+    await userEvent.type(screen.getByLabelText("이메일"), "a@example.com");
+    await userEvent.click(
+      screen.getByRole("button", { name: "재설정 링크 받기" }),
+    );
+    expect(requestPasswordReset).toHaveBeenCalledWith("a@example.com");
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "가입된 계정이 있다면",
+    );
+  });
+
+  it("asks an old account for its name and phone before anything else", async () => {
+    const saved = {
+      id: "u1",
+      email: "old@example.com",
+      plan_id: "pro",
+      name: "옛회원",
+      phone: "01022223333",
+      needs_contact: false,
+    };
+    const setContact = vi.fn().mockResolvedValue(saved);
+    const onSaved = vi.fn();
+    show(
+      <ContactGate
+        me={{ id: "u1", email: "old@example.com", plan_id: "pro", name: null }}
+        onSaved={onSaved}
+        onLogout={() => undefined}
+      />,
+      fake({ setContact }),
+    );
+    await userEvent.type(screen.getByLabelText("휴대폰 번호"), "123");
+    await userEvent.type(screen.getByLabelText("이름"), "옛회원");
+    await userEvent.click(
+      screen.getByRole("button", { name: "저장하고 계속하기" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "휴대폰 번호를 확인해주세요",
+    );
+    expect(setContact).not.toHaveBeenCalled();
+    await userEvent.clear(screen.getByLabelText("휴대폰 번호"));
+    await userEvent.type(screen.getByLabelText("휴대폰 번호"), "010-2222-3333");
+    await userEvent.click(
+      screen.getByRole("button", { name: "저장하고 계속하기" }),
+    );
+    await waitFor(() =>
+      expect(setContact).toHaveBeenCalledWith("010-2222-3333", "옛회원"),
+    );
+    expect(onSaved).toHaveBeenCalledWith(saved);
+  });
+
+  it("changes the password only when the two new ones match", async () => {
+    const changePassword = vi.fn().mockResolvedValue(undefined);
+    show(
+      <AccountPanel
+        me={{
+          id: "u1",
+          email: "me@example.com",
+          plan_id: "pro",
+          name: "나",
+          phone: "01012345678",
+        }}
+        onChanged={() => undefined}
+      />,
+      fake({ changePassword }),
+    );
+    expect(screen.getByText("010-1234-5678")).toBeInTheDocument();
+    await userEvent.type(
+      screen.getByLabelText("현재 비밀번호"),
+      "old-password-1",
+    );
+    await userEvent.type(
+      screen.getByLabelText("새 비밀번호"),
+      "new-password-12",
+    );
+    await userEvent.type(
+      screen.getByLabelText("새 비밀번호 확인"),
+      "new-password-13",
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "비밀번호 변경" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "일치하지 않습니다",
+    );
+    expect(changePassword).not.toHaveBeenCalled();
+
+    for (const label of ["현재 비밀번호", "새 비밀번호", "새 비밀번호 확인"]) {
+      await userEvent.clear(screen.getByLabelText(label));
+    }
+    await userEvent.type(
+      screen.getByLabelText("현재 비밀번호"),
+      "old-password-1",
+    );
+    await userEvent.type(
+      screen.getByLabelText("새 비밀번호"),
+      "new-password-12",
+    );
+    await userEvent.type(
+      screen.getByLabelText("새 비밀번호 확인"),
+      "new-password-12",
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "비밀번호 변경" }),
+    );
+    await waitFor(() =>
+      expect(changePassword).toHaveBeenCalledWith(
+        "old-password-1",
+        "new-password-12",
+      ),
+    );
+  });
+
+  it("sets a new password from the emailed link and drops the token from the URL", async () => {
+    // An earlier test swaps `window.location` for a plain object, so the
+    // address is given to this one the same way.
+    const replaceState = vi
+      .spyOn(window.history, "replaceState")
+      .mockImplementation(() => undefined);
+    Object.defineProperty(window, "location", {
+      value: { ...window.location, search: "?token=abc123" },
+      configurable: true,
+    });
+    const confirmPasswordReset = vi.fn().mockResolvedValue(undefined);
+    show(<ResetPasswordPage />, fake({ confirmPasswordReset }));
+    expect(replaceState).toHaveBeenCalledWith({}, "", "/reset-password");
+    replaceState.mockRestore();
+    await userEvent.type(
+      screen.getByLabelText("새 비밀번호"),
+      "brand-new-pass",
+    );
+    await userEvent.type(
+      screen.getByLabelText("새 비밀번호 확인"),
+      "brand-new-pass",
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "비밀번호 바꾸기" }),
+    );
+    await waitFor(() =>
+      expect(confirmPasswordReset).toHaveBeenCalledWith(
+        "abc123",
+        "brand-new-pass",
+      ),
+    );
+    expect(await screen.findByRole("status")).toHaveTextContent("바꿨습니다");
   });
 });

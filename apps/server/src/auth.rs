@@ -197,6 +197,9 @@ pub struct Registration {
     pub email: String,
     #[serde(default)]
     pub password: String,
+    /// Mobile number. Required for a new account; kept for "아이디 찾기".
+    #[serde(default)]
+    pub phone: String,
 }
 
 /// What a browser is told about itself. No token, no password hash.
@@ -212,11 +215,24 @@ pub struct Me {
     pub role: String,
     pub plan_id: String,
     pub name: Option<String>,
+    pub phone: Option<String>,
+    /// True while the account has no name or no phone number. The app asks for
+    /// them before showing anything else; nothing on the server is refused.
+    pub needs_contact: bool,
 }
 
 impl Me {
     fn of(u: louver_cloud::User) -> Self {
-        Self { id: u.id, email: u.email, role: u.role, plan_id: u.plan_id, name: u.name }
+        let needs_contact = u.phone.is_none() || u.name.as_deref().map_or(true, |n| n.trim().is_empty());
+        Self {
+            id: u.id,
+            email: u.email,
+            role: u.role,
+            plan_id: u.plan_id,
+            name: u.name,
+            phone: u.phone,
+            needs_contact,
+        }
     }
 }
 
@@ -244,6 +260,7 @@ pub async fn register(
     let (me, token) = crate::blocking(move || {
         let name = clean_name(&body.name)?;
         let email = normalize_email(&body.email)?;
+        let phone = louver_cloud::billing::clean_phone(&body.phone)?;
         check_password(&body.password)?;
         let password_hash = hash_password(&body.password)?;
 
@@ -262,6 +279,8 @@ pub async fn register(
             password_hash: &password_hash,
             terms_version: TERMS_VERSION,
         })?;
+        app.db.set_contact(&user.id, None, &phone)?;
+        let user = app.db.user(&user.id)?;
 
         let (token, token_hash) = new_token()?;
         app.db.create_auth_session(&user.id, &token_hash, SESSION_DAYS)?;
@@ -299,6 +318,193 @@ pub async fn login(
     })
     .await?;
     Ok((with_cookie(session_cookie(&token, &headers)), Json(me)))
+}
+
+/* ---------------------------------------------------------------- account */
+
+#[derive(Deserialize)]
+pub struct ContactBody {
+    /// Only sent by an account that has no name yet.
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub phone: String,
+}
+
+/// Set the phone number (and the name, for an account made before signup asked
+/// for one). What the app's one-time "연락처 등록" screen sends.
+pub async fn set_contact(
+    State(app): State<App>,
+    Caller(user_id): Caller,
+    Json(body): Json<ContactBody>,
+) -> std::result::Result<Json<Me>, ApiError> {
+    let me = crate::blocking(move || {
+        let phone = louver_cloud::billing::clean_phone(&body.phone)?;
+        let name = match body.name.as_deref() {
+            Some(n) if !n.trim().is_empty() => Some(clean_name(n)?),
+            _ => None,
+        };
+        let current = app.db.user(&user_id)?;
+        if name.is_none() && current.name.as_deref().map_or(true, |n| n.trim().is_empty()) {
+            return Err(CloudError::Invalid("이름을 입력해주세요.".into()));
+        }
+        app.db.set_contact(&user_id, name.as_deref(), &phone)?;
+        Ok(Me::of(app.db.user(&user_id)?))
+    })
+    .await?;
+    Ok(Json(me))
+}
+
+#[derive(Deserialize)]
+pub struct PasswordChange {
+    #[serde(default)]
+    pub current_password: String,
+    #[serde(default)]
+    pub new_password: String,
+}
+
+/// Change the password while signed in. Every other session is signed out;
+/// this one stays.
+pub async fn change_password(
+    State(app): State<App>,
+    peer: crate::throttle::Peer,
+    headers: HeaderMap,
+    Caller(user_id): Caller,
+    Json(body): Json<PasswordChange>,
+) -> std::result::Result<axum::http::StatusCode, ApiError> {
+    guard("change-password", &headers, peer)?;
+    let keep = token_from(&headers).map(|t| token_hash(&t));
+    crate::blocking(move || {
+        let stored = app.db.password_hash_of(&user_id)?;
+        if !verify_password(&stored, &body.current_password) {
+            // Not BadCredentials: that is a 401, and the app would sign out.
+            return Err(CloudError::Invalid("현재 비밀번호가 맞지 않습니다.".into()));
+        }
+        check_password(&body.new_password)?;
+        app.db.set_password_hash(&user_id, &hash_password(&body.new_password)?)?;
+        app.db.delete_other_sessions(&user_id, keep.as_deref())?;
+        Ok(())
+    })
+    .await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+/* --------------------------------------------------------------- recovery */
+
+#[derive(Deserialize)]
+pub struct FindIdBody {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub phone: String,
+}
+
+#[derive(Serialize)]
+pub struct FoundIds {
+    /// Masked, e.g. `lou******@gmail.com`. Empty when nothing matched.
+    pub emails: Vec<String>,
+}
+
+/// "아이디 찾기": the accounts a name and phone number belong to, masked.
+pub async fn find_id(
+    State(app): State<App>,
+    peer: crate::throttle::Peer,
+    headers: HeaderMap,
+    Json(body): Json<FindIdBody>,
+) -> std::result::Result<Json<FoundIds>, ApiError> {
+    guard("find-id", &headers, peer)?;
+    let found = crate::blocking(move || {
+        let name = clean_name(&body.name)?;
+        let phone = louver_cloud::billing::clean_phone(&body.phone)?;
+        let emails = app.db.emails_for_contact(&name, &phone)?;
+        Ok(FoundIds { emails: emails.iter().map(|e| louver_cloud::mail::mask_email(e)).collect() })
+    })
+    .await?;
+    Ok(Json(found))
+}
+
+#[derive(Deserialize)]
+pub struct ResetRequest {
+    #[serde(default)]
+    pub email: String,
+}
+
+/// How long a reset link works.
+const RESET_MINUTES: i64 = 30;
+/// Reset mails one account can be sent in an hour.
+const RESET_PER_HOUR: i64 = 3;
+
+/// "비밀번호 찾기": mail a one-time link to the account's address.
+///
+/// The answer is the same whether or not the address has an account, so the
+/// route cannot be used to find out who is a member.
+pub async fn request_password_reset(
+    State(app): State<App>,
+    peer: crate::throttle::Peer,
+    headers: HeaderMap,
+    Json(body): Json<ResetRequest>,
+) -> std::result::Result<axum::http::StatusCode, ApiError> {
+    guard("password-reset", &headers, peer)?;
+    crate::blocking(move || {
+        let email = normalize_email(&body.email)?;
+        let Some(mailer) = louver_cloud::mail::Mailer::from_env() else {
+            return Err(CloudError::Invalid(
+                "지금은 메일 발송이 설정되지 않아 비밀번호를 찾을 수 없습니다. 고객센터(louverabe@gmail.com)로 문의해주세요."
+                    .into(),
+            ));
+        };
+        let Some((user_id, address)) = app.db.active_user_for_email(&email)? else {
+            return Ok(());
+        };
+        if app.db.recent_password_resets(&user_id)? >= RESET_PER_HOUR {
+            eprintln!("[louver][auth] 비밀번호 재설정 메일 한도 초과, 건너뜀");
+            return Ok(());
+        }
+        let origin = std::env::var("LOUVER_PUBLIC_URL").unwrap_or_else(|_| "https://247streams.kr".into());
+        let origin = origin.trim().trim_end_matches('/');
+        let (token, hash) = new_token()?;
+        app.db.create_password_reset(&user_id, &hash, RESET_MINUTES)?;
+        let link = format!("{origin}/reset-password?token={token}");
+        let body = format!(
+            "247streams 비밀번호 재설정 안내입니다.\n\n\
+             아래 링크를 눌러 새 비밀번호를 설정해주세요. 링크는 {RESET_MINUTES}분 동안 한 번만 쓸 수 있습니다.\n\n\
+             {link}\n\n\
+             비밀번호 찾기를 요청한 적이 없다면 이 메일은 무시하셔도 됩니다. 비밀번호는 바뀌지 않습니다.\n\n\
+             247streams"
+        );
+        mailer.send_text(&address, "[247streams] 비밀번호 재설정 링크", &body)
+    })
+    .await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct ResetConfirm {
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub password: String,
+}
+
+/// Set a new password with the link's token. Signs out every session.
+pub async fn confirm_password_reset(
+    State(app): State<App>,
+    peer: crate::throttle::Peer,
+    headers: HeaderMap,
+    Json(body): Json<ResetConfirm>,
+) -> std::result::Result<axum::http::StatusCode, ApiError> {
+    guard("password-reset-confirm", &headers, peer)?;
+    crate::blocking(move || {
+        // Checked before the token is spent, so a too-short password does not
+        // burn the link.
+        check_password(&body.password)?;
+        let user_id = app.db.consume_password_reset(&token_hash(body.token.trim()))?;
+        app.db.set_password_hash(&user_id, &hash_password(&body.password)?)?;
+        app.db.delete_other_sessions(&user_id, None)?;
+        Ok(())
+    })
+    .await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
 /// Refuse a caller who is hammering this route.

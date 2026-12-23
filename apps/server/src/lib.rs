@@ -58,7 +58,12 @@ pub fn router(app: App) -> Router {
         .route("/api/auth/register", post(auth::register))
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))
+        .route("/api/auth/find-id", post(auth::find_id))
+        .route("/api/auth/password-reset", post(auth::request_password_reset))
+        .route("/api/auth/password-reset/confirm", post(auth::confirm_password_reset))
         .route("/api/me", get(auth::me))
+        .route("/api/me/contact", post(auth::set_contact))
+        .route("/api/me/password", post(auth::change_password))
         .route("/api/me/subscription", get(auth::subscription))
         // Public on purpose: a price list nobody can read before signing up is
         // not a price list. There is deliberately **no** route that writes a

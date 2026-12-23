@@ -23,6 +23,9 @@ sysinfo.workspace = true
 ring = "0.17"
 # Already in the lock file via louver-core; PayApp needs one form POST.
 ureq = "3.2.1"
+# Password-reset mail over SMTP (Gmail with an app password costs nothing).
+# rustls + ring, which are already in the tree via ureq.
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "rustls-tls", "hostname"] }
 
 [dev-dependencies]
 tempfile.workspace = true

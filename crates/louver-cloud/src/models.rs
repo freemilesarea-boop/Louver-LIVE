@@ -160,6 +160,8 @@ pub struct User {
     /// When an operator switched this account off. `None` is an ordinary,
     /// working account. A disabled account keeps every row it owns.
     pub disabled_at: Option<String>,
+    /// Mobile number, digits only. `None` until the member enters one.
+    pub phone: Option<String>,
 }
 
 /// The one role that can reach `/api/admin/*`.

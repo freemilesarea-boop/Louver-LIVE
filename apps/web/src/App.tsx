@@ -19,6 +19,12 @@ import {
 import { LegalPage, legalPageFor } from "./pages/Legal";
 import { DeploymentBanner, ServerStatus } from "./pages/ServerStatus";
 import { SignIn } from "./pages/SignIn";
+import {
+  AccountPanel,
+  ContactGate,
+  ResetPasswordPage,
+  isResetPath,
+} from "./pages/Account";
 import { AdminApp, AdminDenied, isAdminPath } from "./admin/AdminApp";
 import { MarketingPage, PublicNotFound } from "./seo/Marketing";
 import { pageFor } from "./seo/content";
@@ -40,7 +46,8 @@ type Tab =
   | "cameras"
   | "destinations"
   | "pricing"
-  | "status";
+  | "status"
+  | "account";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "broadcasts", label: "방송" },
@@ -52,6 +59,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "destinations", label: "송출 대상" },
   { id: "pricing", label: "요금제" },
   { id: "status", label: "서버 상태" },
+  { id: "account", label: "내 정보" },
 ];
 
 /**
@@ -84,6 +92,12 @@ export function App() {
   // Two static documents signup has to be able to link to. Read once from the
   // URL rather than through a router: two paths are not a routing problem, and
   // adding one would change every screen's import graph for no benefit.
+  // The page a password-reset email links to. Reachable signed out, like the
+  // legal pages.
+  const [resetting] = useState(
+    () =>
+      typeof window !== "undefined" && isResetPath(window.location.pathname),
+  );
   const [legal] = useState(() =>
     typeof window === "undefined"
       ? null
@@ -107,7 +121,8 @@ export function App() {
   // what it gates on is `me.role`, and the server checks that again on every
   // request the console makes.
   const [wantsAdmin] = useState(
-    () => typeof window !== "undefined" && isAdminPath(window.location.pathname),
+    () =>
+      typeof window !== "undefined" && isAdminPath(window.location.pathname),
   );
   // The public, crawlable pages. `pageFor` answers for `/` as well, so this is
   // non-null on the app's own front door; which of the two is shown there still
@@ -124,7 +139,8 @@ export function App() {
       !pageFor(path) &&
       !legalPageFor(path) &&
       !isBillingComplete(path) &&
-      !isAdminPath(path)
+      !isAdminPath(path) &&
+      !isResetPath(path)
     );
   });
   const [me, setMe] = useState<Me | null>(null);
@@ -149,7 +165,12 @@ export function App() {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const path = window.location.pathname;
-    if (unknownPath || isAdminPath(path) || isBillingComplete(path)) {
+    if (
+      unknownPath ||
+      isAdminPath(path) ||
+      isBillingComplete(path) ||
+      isResetPath(path)
+    ) {
       markNoIndex();
     }
   }, [unknownPath]);
@@ -173,6 +194,10 @@ export function App() {
     return <LegalPage which={legal} />;
   }
 
+  if (resetting) {
+    return <ResetPasswordPage />;
+  }
+
   // A URL with nothing behind it. The server answers it with this bundle and a
   // 200 — it answers *every* unknown path that way, which is what makes the
   // signed-in deep links work without a router on the server — so the only
@@ -184,7 +209,11 @@ export function App() {
   // The landing pages. Rendered before the session check, because they say the
   // same thing to everybody and a spinner is the wrong first thing to show
   // somebody who arrived from a search result.
-  if (publicPage && publicPage.path !== "/" && publicPage.path !== "/pricing/") {
+  if (
+    publicPage &&
+    publicPage.path !== "/" &&
+    publicPage.path !== "/pricing/"
+  ) {
     return <MarketingPage page={publicPage} />;
   }
 
@@ -227,11 +256,30 @@ export function App() {
     );
   }
 
+  // Once per account: a phone number (and a name, for accounts made before
+  // signup asked) before anything else. Broadcasts keep running meanwhile.
+  if (me.needs_contact && t.kind === "web") {
+    return (
+      <ContactGate
+        me={me}
+        onSaved={setMe}
+        onLogout={async () => {
+          await t.logout();
+          setMe(null);
+        }}
+      />
+    );
+  }
+
   // Answered here rather than by hiding a menu item: `/admin` is a URL anyone
   // can type. A member who types it is told no, and the console is not rendered
   // for them at all — and even if it were, every route it calls is refused.
   if (wantsAdmin) {
-    return me.role === "admin" ? <AdminApp email={me.email} /> : <AdminDenied />;
+    return me.role === "admin" ? (
+      <AdminApp email={me.email} />
+    ) : (
+      <AdminDenied />
+    );
   }
 
   // After the sign-in gate, unlike the legal pages: knowing whether a payment
@@ -359,6 +407,7 @@ export function App() {
           </div>
         )}
         {tab === "status" && <ServerStatus />}
+        {tab === "account" && <AccountPanel me={me} onChanged={setMe} />}
       </main>
     </div>
   );

@@ -146,7 +146,7 @@ async fn account(s: &Server, email: &str) -> String {
         Method::POST,
         "/api/auth/register",
         None,
-        Some(serde_json::json!({ "name": "사용자", "email": email, "password": "correct-horse-battery" })),
+        Some(serde_json::json!({ "name": "사용자", "email": email, "password": "correct-horse-battery", "phone": "01012345678" })),
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "register: {}", r.body);
@@ -159,7 +159,7 @@ async fn token_for(s: &Server, email: &str) -> String {
         Method::POST,
         "/api/auth/login",
         None,
-        Some(serde_json::json!({ "email": email, "password": "correct-horse-battery" })),
+        Some(serde_json::json!({ "email": email, "password": "correct-horse-battery", "phone": "01012345678" })),
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "login: {}", r.body);
@@ -264,7 +264,7 @@ async fn there_is_no_route_through_which_a_user_can_make_themselves_an_admin() {
         None,
         Some(serde_json::json!({
             "name": "관리자", "email": "sneak@example.com",
-            "password": "correct-horse-battery", "role": "admin",
+            "password": "correct-horse-battery", "phone": "01012345678", "role": "admin",
         })),
     )
     .await;
@@ -615,7 +615,7 @@ async fn a_disabled_account_cannot_sign_in_or_get_back_on_air() {
         Method::POST,
         "/api/auth/login",
         None,
-        Some(serde_json::json!({ "email": "dj@example.com", "password": "correct-horse-battery" })),
+        Some(serde_json::json!({ "email": "dj@example.com", "password": "correct-horse-battery", "phone": "01012345678" })),
     )
     .await;
     assert_eq!(login.status, StatusCode::FORBIDDEN, "a disabled account signed in: {}", login.body);
@@ -637,7 +637,7 @@ async fn a_disabled_account_cannot_sign_in_or_get_back_on_air() {
         Method::POST,
         "/api/auth/login",
         None,
-        Some(serde_json::json!({ "email": "dj@example.com", "password": "correct-horse-battery" })),
+        Some(serde_json::json!({ "email": "dj@example.com", "password": "correct-horse-battery", "phone": "01012345678" })),
     )
     .await;
     assert_eq!(again.status, StatusCode::OK);

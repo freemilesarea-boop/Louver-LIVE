@@ -752,6 +752,23 @@ impl CloudDb {
         // somebody needs the history — and a NULL here reads as "before this
         // was recorded", which is the truth for every existing row.
         ensure_column(&conn, "users", "terms_version", "TEXT")?;
+        // A mobile number, digits only, for "아이디 찾기" and for reaching the
+        // member about payments. NULL on every account that existed before it
+        // was asked for; the app asks once at the next sign-in. Not verified by
+        // SMS (that costs per message), so it is never used to prove identity:
+        // resetting a password always goes through the email address.
+        ensure_column(&conn, "users", "phone", "TEXT")?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_users_phone ON users(phone);
+             CREATE TABLE IF NOT EXISTS password_resets (
+                 token_hash TEXT PRIMARY KEY,
+                 user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                 expires_at TEXT NOT NULL,
+                 used_at    TEXT
+             );
+             CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets(user_id);",
+        )?;
 
         // Who may run the service, and whose account is switched off.
         //
@@ -1316,7 +1333,7 @@ impl CloudDb {
             .unwrap()
             .query_row(
                 "SELECT id, email, plan_id, created_at, name, terms_accepted_at, privacy_accepted_at,
-                        COALESCE(role, 'user'), disabled_at
+                        COALESCE(role, 'user'), disabled_at, phone
                  FROM users WHERE id=?1",
                 [id],
                 |r| {
@@ -1332,6 +1349,7 @@ impl CloudDb {
                         privacy_accepted_at: r.get(6)?,
                         role: r.get(7)?,
                         disabled_at: r.get(8)?,
+                        phone: r.get(9)?,
                     })
                 },
             )
@@ -1965,6 +1983,120 @@ impl CloudDb {
     pub fn delete_auth_session(&self, token_hash: &str) -> Result<()> {
         self.conn.lock().unwrap().execute("DELETE FROM auth_sessions WHERE token_hash=?1", [token_hash])?;
         Ok(())
+    }
+
+    /// Sign out every session of this user except `keep` (the one that just
+    /// changed the password), or all of them when `keep` is `None`.
+    pub fn delete_other_sessions(&self, user_id: &str, keep: Option<&str>) -> Result<usize> {
+        Ok(self.conn.lock().unwrap().execute(
+            "DELETE FROM auth_sessions WHERE user_id=?1 AND token_hash <> COALESCE(?2, '')",
+            params![user_id, keep],
+        )?)
+    }
+
+    // --- account recovery -------------------------------------------------
+
+    pub fn password_hash_of(&self, user_id: &str) -> Result<String> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT password_hash FROM users WHERE id=?1", [user_id], |r| r.get(0))
+            .optional()?
+            .ok_or(CloudError::NotFound("user"))
+    }
+
+    pub fn set_password_hash(&self, user_id: &str, password_hash: &str) -> Result<()> {
+        let n = self
+            .conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE users SET password_hash=?2 WHERE id=?1", params![user_id, password_hash])?;
+        if n == 0 {
+            return Err(CloudError::NotFound("user"));
+        }
+        Ok(())
+    }
+
+    /// Name (only when given) and phone, as cleaned by the caller.
+    pub fn set_contact(&self, user_id: &str, name: Option<&str>, phone: &str) -> Result<()> {
+        let n = self.conn.lock().unwrap().execute(
+            "UPDATE users SET name=COALESCE(?2, name), phone=?3 WHERE id=?1",
+            params![user_id, name, phone],
+        )?;
+        if n == 0 {
+            return Err(CloudError::NotFound("user"));
+        }
+        Ok(())
+    }
+
+    /// Every account with this name and phone number, oldest first. Several is
+    /// possible: nothing makes a phone number unique to one account.
+    pub fn emails_for_contact(&self, name: &str, phone: &str) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut st = conn.prepare(
+            "SELECT email FROM users WHERE phone=?1 AND TRIM(name)=?2 AND disabled_at IS NULL
+             ORDER BY created_at",
+        )?;
+        let rows = st.query_map(params![phone, name.trim()], |r| r.get(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// The account for an email, if there is one and it is switched on.
+    pub fn active_user_for_email(&self, email: &str) -> Result<Option<(String, String)>> {
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT id, email FROM users WHERE email=?1 COLLATE NOCASE AND disabled_at IS NULL",
+                [email.trim()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Store a reset token's hash. Earlier unused tokens of the same user stop
+    /// working, so only the newest email's link opens anything.
+    pub fn create_password_reset(&self, user_id: &str, token_hash: &str, minutes: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE password_resets SET used_at=datetime('now') WHERE user_id=?1 AND used_at IS NULL",
+            [user_id],
+        )?;
+        conn.execute(
+            "INSERT INTO password_resets (token_hash, user_id, expires_at)
+             VALUES (?1, ?2, datetime('now', ?3))",
+            params![token_hash, user_id, format!("+{minutes} minutes")],
+        )?;
+        Ok(())
+    }
+
+    /// How many reset mails this user was sent in the last hour.
+    pub fn recent_password_resets(&self, user_id: &str) -> Result<i64> {
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM password_resets WHERE user_id=?1 AND created_at > datetime('now', '-1 hour')",
+            [user_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Use a reset token: once, before it expires. Returns its user.
+    pub fn consume_password_reset(&self, token_hash: &str) -> Result<String> {
+        let conn = self.conn.lock().unwrap();
+        let user: Option<String> = conn
+            .query_row(
+                "UPDATE password_resets SET used_at=datetime('now')
+                 WHERE token_hash=?1 AND used_at IS NULL AND expires_at > datetime('now')
+                 RETURNING user_id",
+                [token_hash],
+                |r| r.get(0),
+            )
+            .optional()?;
+        user.ok_or_else(|| {
+            CloudError::Invalid(
+                "링크가 만료되었거나 이미 사용되었습니다. 비밀번호 찾기를 다시 해주세요.".into(),
+            )
+        })
     }
 }
 
